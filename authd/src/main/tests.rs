@@ -102,21 +102,18 @@ fn state_with_rule(auth: AuthRequirement) -> AppState {
 }
 
 #[cfg(not(coverage))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn confirm_session_disconnect_waits_for_inflight_cleanup() {
-    let socket_path = unique_socket_path();
-    let server = Server::bind(&socket_path).unwrap();
-    let cleanup_completed = Arc::new(AtomicBool::new(false));
-    let server_cleanup_completed = Arc::clone(&cleanup_completed);
-    let (finish_cleanup, cleanup_gate) = tokio::sync::oneshot::channel();
-
-    let server_task = tokio::spawn(async move {
+fn spawn_disconnect_test_server(
+    server: Server,
+    cleanup_completed: Arc<AtomicBool>,
+    cleanup_gate: tokio::sync::oneshot::Receiver<()>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         let (connection, _) = server.accept().await.unwrap();
         let (mut reader, _writer) = connection.split();
         let _: DaemonRequest = reader.read().await.unwrap();
         let response = async move {
             cleanup_gate.await.unwrap();
-            server_cleanup_completed.store(true, Ordering::SeqCst);
+            cleanup_completed.store(true, Ordering::SeqCst);
             ConfirmSessionResponse::Denied {
                 reason: "cancelled".into(),
             }
@@ -129,7 +126,18 @@ async fn confirm_session_disconnect_waits_for_inflight_cleanup() {
                 ConfirmSessionResponse::Denied { .. }
             ))
         ));
-    });
+    })
+}
+
+#[cfg(not(coverage))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirm_session_disconnect_waits_for_inflight_cleanup() {
+    let socket_path = unique_socket_path();
+    let server = Server::bind(&socket_path).unwrap();
+    let cleanup_completed = Arc::new(AtomicBool::new(false));
+    let (finish_cleanup, cleanup_gate) = tokio::sync::oneshot::channel();
+    let server_task =
+        spawn_disconnect_test_server(server, Arc::clone(&cleanup_completed), cleanup_gate);
 
     tokio::time::sleep(Duration::from_millis(10)).await;
     let client_path = socket_path.clone();
