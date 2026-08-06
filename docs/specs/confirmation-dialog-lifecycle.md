@@ -30,12 +30,12 @@ Authd owns the complete lifecycle of `session-dialog` prompts, including caller 
 
 ## Tests asserting this spec
 
-- `authd/src/dialog.rs::tests::dialog_config_uses_fifteen_second_soft_timeout`
-- `authd/src/dialog.rs::tests::normal_dialog_timeout_does_not_recover_session`
-- `authd/src/dialog.rs::tests::hard_timeout_cancels_dialog_and_recovers_session`
-- `authd/src/dialog.rs::tests::abnormal_dialog_exit_recovers_session`
-- `authd/src/dialog.rs::tests::session_env_requires_display_runtime_and_session_id`
-- `authd/src/main.rs::tests::confirm_session_disconnect_waits_for_inflight_cleanup`
+- `authd/src/dialog/tests.rs::dialog_config_uses_fifteen_second_soft_timeout`
+- `authd/src/dialog/tests.rs::normal_dialog_timeout_does_not_recover_session`
+- `authd/src/dialog/tests.rs::hard_timeout_cancels_dialog_and_recovers_session`
+- `authd/src/dialog/tests.rs::abnormal_dialog_exit_recovers_session`
+- `authd/src/dialog/tests.rs::session_env_requires_display_runtime_and_session_id`
+- `authd/src/main/tests.rs::confirm_session_disconnect_waits_for_inflight_cleanup`
 - `protocol/src/lib.rs::tests::wayland_environment_includes_session_id`
 
 ## Known gaps (current cycle)
