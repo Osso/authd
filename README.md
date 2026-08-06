@@ -70,7 +70,15 @@ The broker resolves Agent families in preference order: Pi/pi-dev first, configu
 
 ### Confirmation lifecycle
 
-Authd gives each `session-dialog` a 15-second user timeout and a 30-second hard watchdog. A caller disconnect stops response delivery without dropping the in-flight dialog cleanup. Normal deny/timeout exits complete through the dialog's own `unlock_and_destroy` path. An abnormal exit or hard watchdog kills and reaps the child, checks the validated logind session, and starts a one-second replacement dialog when Niri still reports the session locked. Niri transfers a dead lock to the replacement client, which times out normally and releases it. Authd verifies `LockedHint=no` before reporting recovery success. Dialogs are serialized so recovery cannot race another prompt.
+Authd gives each `session-dialog` a 15-second user timeout and a 30-second hard watchdog. A caller disconnect stops response delivery without dropping the in-flight dialog cleanup. Normal deny/timeout exits complete through the dialog's own `unlock_and_destroy` path. An abnormal exit or hard watchdog kills and reaps the child, checks the validated logind session, and starts a one-second replacement dialog when Niri still reports the session locked. Niri transfers a dead lock to the replacement client, which times out normally and releases it. Authd verifies `LockedHint=no` before reporting recovery success. Concurrent confirmation serialization through recovery remains unproven.
+
+### Verified post-deploy lifecycle evidence
+
+- Caller-disconnect request `1636428-3` continued its in-flight dialog and ended with the session unlocked.
+- Request `1702707-4` had its lock-owning `session-dialog` killed with `SIGKILL`; authd logged `dialog_abnormal_exit`, spawned and completed recovery, verified recovery, and observed `LockedHint=no`.
+- Request `1702707-5` had its lock-owning child stopped with `SIGSTOP`; authd hard-timed out at `30015 ms`, verified recovery at `31203 ms`, returned `Decision::Deny` before config-guard's 35-second timeout, and left no dialog or lock.
+- Live 15-second soft-timeout behavior remains unproven. Request `1702707-6` was confirmed at `1383 ms`, so it is not timeout evidence.
+- Concurrent confirmation serialization through recovery remains unproven.
 
 ### Request-correlated diagnostics
 

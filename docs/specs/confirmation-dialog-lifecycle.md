@@ -11,7 +11,10 @@ Authd owns the complete lifecycle of `session-dialog` prompts, including caller 
 - [x] Invoke recovery immediately after an abnormal child exit.
 - [x] Require the validated `XDG_SESSION_ID` needed to inspect and verify the affected logind session.
 - [x] Include `XDG_SESSION_ID` in authd protocol Wayland environment collection.
-- [ ] Prove against live Niri that a killed lock-owning child is replaced and `LockedHint` returns to `no`.
+- [x] Post-deploy request `1702707-4` proved that a killed lock-owning child is replaced and `LockedHint` returns to `no`.
+- [x] Post-deploy request `1702707-5` proved hard-timeout recovery after a stopped lock-owning child, with recovery verified before config-guard's 35-second timeout and no remaining dialog or lock.
+- [x] Post-deploy caller-disconnect request `1636428-3` proved that the in-flight dialog continued and ended unlocked.
+- [ ] Prove live 15-second soft-timeout behavior. Request `1702707-6` was confirmed at `1383 ms`, so it is not timeout evidence.
 - [ ] Prove concurrent confirmation requests serialize through recovery.
 
 ## How it works
@@ -37,7 +40,7 @@ Authd owns the complete lifecycle of `session-dialog` prompts, including caller 
 
 ## Known gaps (current cycle)
 
-- [ ] Complete post-deploy live Niri timeout and abandoned-lock recovery smoke tests.
+- [ ] Obtain live evidence for the 15-second soft timeout; the post-deploy recovery cases above do not establish it.
 
 ## Out of scope
 
