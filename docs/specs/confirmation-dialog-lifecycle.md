@@ -1,0 +1,46 @@
+# Confirmation dialog lifecycle
+
+Authd owns the complete lifecycle of `session-dialog` prompts, including caller disconnects, hard timeouts, abnormal exits, and dead-lock recovery. Operational behavior is summarized in [README.md](../../README.md#confirmation-lifecycle).
+
+## What it must do
+
+- [x] Configure normal confirmation dialogs with a 15-second child timeout.
+- [x] Continue an in-flight dialog future after its caller disconnects.
+- [x] Treat a normal child timeout as denial without launching recovery.
+- [x] Cancel a child that exceeds authd's hard watchdog and invoke recovery.
+- [x] Invoke recovery immediately after an abnormal child exit.
+- [x] Require the validated `XDG_SESSION_ID` needed to inspect and verify the affected logind session.
+- [x] Include `XDG_SESSION_ID` in authd protocol Wayland environment collection.
+- [ ] Prove against live Niri that a killed lock-owning child is replaced and `LockedHint` returns to `no`.
+- [ ] Prove concurrent confirmation requests serialize through recovery.
+
+## How it works
+
+- [Confirmation lifecycle](../../README.md#confirmation-lifecycle)
+- [Session validation](../../README.md#secrets-broker-confirmation)
+
+## Implementation inventory
+
+- `authd/src/dialog.rs` — timeout configuration, child supervision, serialization, logind lock-state inspection, replacement dialog recovery, and unlock verification.
+- `authd/src/main.rs` — caller-disconnect monitoring that allows response/cleanup futures to finish.
+- `protocol/src/lib.rs` — validated Wayland/logind session environment collection.
+
+## Tests asserting this spec
+
+- `authd/src/dialog.rs::tests::dialog_config_uses_fifteen_second_soft_timeout`
+- `authd/src/dialog.rs::tests::normal_dialog_timeout_does_not_recover_session`
+- `authd/src/dialog.rs::tests::hard_timeout_cancels_dialog_and_recovers_session`
+- `authd/src/dialog.rs::tests::abnormal_dialog_exit_recovers_session`
+- `authd/src/dialog.rs::tests::session_env_requires_display_runtime_and_session_id`
+- `authd/src/main.rs::tests::confirm_session_disconnect_waits_for_inflight_cleanup`
+- `protocol/src/lib.rs::tests::wayland_environment_includes_session_id`
+
+## Known gaps (current cycle)
+
+- [ ] Complete post-deploy live Niri timeout and abandoned-lock recovery smoke tests.
+
+## Out of scope
+
+- Approval-input provenance and gesture design.
+- Replacing `ext-session-lock-v1` with a different prompt mechanism.
+- Config-guard policy decisions after its independent service watchdog expires.

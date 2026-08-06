@@ -212,6 +212,7 @@ pub fn wayland_env() -> Vec<&'static str> {
         "WAYLAND_DISPLAY",
         "XDG_RUNTIME_DIR",
         "XDG_SESSION_TYPE",
+        "XDG_SESSION_ID",
         "DBUS_SESSION_BUS_ADDRESS",
     ]
 }
@@ -226,6 +227,11 @@ pub fn collect_wayland_env() -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wayland_environment_includes_session_id() {
+        assert!(wayland_env().contains(&"XDG_SESSION_ID"));
+    }
 
     #[test]
     fn daemon_request_polkit_roundtrip() {

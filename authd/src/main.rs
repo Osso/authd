@@ -167,6 +167,12 @@ async fn read_daemon_request(
 }
 
 #[cfg(not(coverage))]
+enum ResponseCompletion<T> {
+    Connected(T),
+    Disconnected(T),
+}
+
+#[cfg(not(coverage))]
 async fn complete_response<T>(
     mut reader: ConnectionReader,
     mut writer: ConnectionWriter,
@@ -176,7 +182,7 @@ async fn complete_response<T>(
     T: serde::Serialize,
 {
     match await_response_or_disconnect(&mut reader, response).await {
-        Ok(Some(response)) => {
+        Ok(ResponseCompletion::Connected(response)) => {
             trace.log("operation_completed");
             let stage = if writer.write(&response).await.is_ok() {
                 "response_written"
@@ -185,7 +191,10 @@ async fn complete_response<T>(
             };
             trace.log(stage);
         }
-        Ok(None) => trace.log("caller_disconnected"),
+        Ok(ResponseCompletion::Disconnected(_)) => {
+            trace.log("caller_disconnected");
+            trace.log("operation_completed");
+        }
         Err(error) => log_disconnect_monitor_error(trace, error),
     }
 }
@@ -203,12 +212,18 @@ fn log_disconnect_monitor_error(trace: &RequestTrace, error: IpcError) {
 async fn await_response_or_disconnect<T>(
     reader: &mut ConnectionReader,
     response: impl Future<Output = T>,
-) -> Result<Option<T>, IpcError> {
+) -> Result<ResponseCompletion<T>, IpcError> {
     tokio::pin!(response);
     tokio::select! {
         biased;
-        disconnect = reader.wait_for_disconnect() => disconnect.map(|()| None),
-        response = &mut response => Ok(Some(response)),
+        disconnect = reader.wait_for_disconnect() => match disconnect {
+            Ok(()) => Ok(ResponseCompletion::Disconnected(response.await)),
+            Err(error) => {
+                let _ = response.await;
+                Err(error)
+            }
+        },
+        response = &mut response => Ok(ResponseCompletion::Connected(response)),
     }
 }
 
@@ -500,16 +515,6 @@ mod tests {
     static SOCKET_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     #[cfg(not(coverage))]
-    struct DropProbe(Arc<AtomicBool>);
-
-    #[cfg(not(coverage))]
-    impl Drop for DropProbe {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    #[cfg(not(coverage))]
     fn unique_socket_path() -> String {
         let id = SOCKET_COUNTER.fetch_add(1, Ordering::SeqCst);
         format!(
@@ -596,23 +601,32 @@ mod tests {
 
     #[cfg(not(coverage))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn confirm_session_disconnect_cancels_inflight_dialog() {
+    async fn confirm_session_disconnect_waits_for_inflight_cleanup() {
         let socket_path = unique_socket_path();
         let server = Server::bind(&socket_path).unwrap();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let server_cancelled = Arc::clone(&cancelled);
+        let cleanup_completed = Arc::new(AtomicBool::new(false));
+        let server_cleanup_completed = Arc::clone(&cleanup_completed);
+        let (finish_cleanup, cleanup_gate) = tokio::sync::oneshot::channel();
 
         let server_task = tokio::spawn(async move {
             let (connection, _) = server.accept().await.unwrap();
             let (mut reader, _writer) = connection.split();
             let _: DaemonRequest = reader.read().await.unwrap();
             let response = async move {
-                let _probe = DropProbe(server_cancelled);
-                std::future::pending::<ConfirmSessionResponse>().await
+                cleanup_gate.await.unwrap();
+                server_cleanup_completed.store(true, Ordering::SeqCst);
+                ConfirmSessionResponse::Denied {
+                    reason: "cancelled".into(),
+                }
             };
 
             let result = await_response_or_disconnect(&mut reader, response).await;
-            assert!(matches!(result, Ok(None)));
+            assert!(matches!(
+                result,
+                Ok(ResponseCompletion::Disconnected(
+                    ConfirmSessionResponse::Denied { .. }
+                ))
+            ));
         });
 
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -623,8 +637,12 @@ mod tests {
             client_task.await.unwrap(),
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
         ));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!server_task.is_finished());
+
+        finish_cleanup.send(()).unwrap();
         server_task.await.unwrap();
-        assert!(cancelled.load(Ordering::SeqCst));
+        assert!(cleanup_completed.load(Ordering::SeqCst));
         let _ = std::fs::remove_file(socket_path);
     }
 

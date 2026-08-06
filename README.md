@@ -64,13 +64,13 @@ For the Pi/pi-dev family, authd validates the exact process generation and same-
 
 For a configured harness family, authd matches the kernel process command name against the configured `executable_names` (`claude` or `codex`) through one best-effort family boundary. It independently validates the selected live process PID/start time, executable device/inode, target UID/GID, and a same-UID verified terminal origin; the harness must remain in that terminal session, with matching session and nonzero controlling TTY. Wayland/runtime environment and runtime-directory ownership are validated from the harness session, and the harness and terminal leader are rechecked for start-time stability. Authd does not canonicalize launcher files, so a launcher symlink retarget does not affect an already-running process. Claude `!` commands and ordinary Claude shell descendants share the Claude Agent generation; Codex uses its own family.
 
-The broker resolves Agent families in preference order: Pi/pi-dev first, configured Claude/Codex harnesses next, then direct terminal. Authd independently validates the same kind and family named by the broker. Grants do not cross Agent families or process generations. The dialog is launched as the validated target UID/GID with the validated session environment. The response is `Confirmed`, `Denied`, or `Error`. Disconnecting the broker while confirmation is pending cancels and reaps the dialog without sending a response.
+The broker resolves Agent families in preference order: Pi/pi-dev first, configured Claude/Codex harnesses next, then direct terminal. Authd independently validates the same kind and family named by the broker. Grants do not cross Agent families or process generations. The dialog is launched as the validated target UID/GID with the validated session environment. The response is `Confirmed`, `Denied`, or `Error`. Disconnecting the broker stops response delivery, but authd continues supervising the dialog through teardown and recovery.
 
 ## Operational behavior
 
-### Confirmation cancellation
+### Confirmation lifecycle
 
-Authd monitors the caller connection while a confirmation is pending. A caller disconnect cancels the pending confirmation, terminates and reaps the `session-dialog` child, and skips the response write. This prevents stale dialogs from surviving a timed-out client request.
+Authd gives each `session-dialog` a 15-second user timeout and a 30-second hard watchdog. A caller disconnect stops response delivery without dropping the in-flight dialog cleanup. Normal deny/timeout exits complete through the dialog's own `unlock_and_destroy` path. An abnormal exit or hard watchdog kills and reaps the child, checks the validated logind session, and starts a one-second replacement dialog when Niri still reports the session locked. Niri transfers a dead lock to the replacement client, which times out normally and releases it. Authd verifies `LockedHint=no` before reporting recovery success. Dialogs are serialized so recovery cannot race another prompt.
 
 ### Request-correlated diagnostics
 
