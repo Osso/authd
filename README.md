@@ -100,7 +100,7 @@ It builds with `--locked`, installs the authd binaries and service files, reload
 
 ## Verified deployment state
 
-Deployment completed on 2026-08-29 from refusal-provenance behavior commit `2122c4e` and deployment-script commit `7a7e63a`. Installed `/usr/bin/authd` and `target/release/authd` SHA-256 match `871f29f60f811ff459fbde7e6b8d581d2223b2342c28bd7908c15ccc5dd5bf8c`. `authd.service` is active with `MainPID=1223683`, `NRestarts=0`, and `Result=success`; it restarted at `2026-08-29 03:28:24 CDT`. `./run-tests.sh` passed 82 tests at `2122c4e`, followed by a successful workspace check. `authd-polkit-agent.service` is intentionally disabled and inactive; deployment skipped its restart because the desktop/Niri session manages the active agent processes.
+Deployment completed on 2026-08-29 from refusal-provenance behavior commit `2122c4e` and deployment-script commit `7a7e63a`. Provisioning commit `286ae8c` removed the Niri autostart entry and the two prior transient Niri-launched agent scopes were stopped. Installed `/usr/bin/authd` and `target/release/authd` SHA-256 match `871f29f60f811ff459fbde7e6b8d581d2223b2342c28bd7908c15ccc5dd5bf8c`. `authd.service` is active with `MainPID=1223683`, `NRestarts=0`, and `Result=success`; it restarted at `2026-08-29 03:28:24 CDT`. `./run-tests.sh` passed 82 tests at `2122c4e`, followed by a successful workspace check. `authd-polkit-agent.service` is enabled and active with exactly one agent process under the service (`MainPID=1317941`), `NRestarts=0`, and `Result=success`.
 
 ## Policy Configuration
 
