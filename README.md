@@ -26,7 +26,7 @@ A minimal privilege escalation daemon for Wayland, designed as a polkit replacem
 ## Components
 
 ### authd (daemon)
-Root daemon listening on `/run/authd.sock`. Receives auth requests, checks policies, and spawns processes via `systemd-run --scope`. Confirmation requests run in a separate `session-dialog` child process. If the client disconnects before the decision, authd cancels and reaps that child without writing a response to the closed socket.
+Root daemon listening on `/run/authd.sock`. Receives auth requests, checks policies, and spawns processes via `systemd-run --scope`. Confirmation requests run in a separate `session-dialog` child process. If the client disconnects before the decision, authd continues supervising the dialog and cleanup without writing a response to the closed socket.
 
 ### authctl (GUI client)
 Wayland layer-shell dialog for authorization. Shows command to run, handles user confirmation. Uses iced with Ayu Dark theme.
@@ -70,7 +70,7 @@ The broker resolves Agent families in preference order: Pi/pi-dev first, configu
 
 ### Confirmation lifecycle
 
-Authd gives each `session-dialog` a 15-second user timeout and a 30-second hard watchdog. A caller disconnect stops response delivery without dropping the in-flight dialog cleanup. Normal deny/timeout exits complete through the dialog's own `unlock_and_destroy` path. An abnormal exit or hard watchdog kills and reaps the child, checks the validated logind session, and starts a one-second replacement dialog when Niri still reports the session locked. Niri transfers a dead lock to the replacement client, which times out normally and releases it. Authd verifies `LockedHint=no` before reporting recovery success. Concurrent confirmation serialization through recovery remains unproven.
+Authd gives each `session-dialog` a 15-second user timeout and a 30-second hard watchdog. A caller disconnect stops response delivery without dropping the in-flight dialog cleanup. Normal deny, cancel, and timeout exits complete through the dialog's own `unlock_and_destroy` path. For legacy Exec confirmation callers, Deny or Cancelled becomes `ConfirmationDeclined`, while a normal timeout becomes `ConfirmationUnavailable`; policy rejection remains the separate `Denied` response. An abnormal exit or hard watchdog kills and reaps the child, checks the validated logind session, and starts a one-second replacement dialog when Niri still reports the session locked. Niri transfers a dead lock to the replacement client, which times out normally and releases it. Successful recovery also becomes `ConfirmationUnavailable`, while failed recovery remains an error. Authd verifies `LockedHint=no` before reporting recovery success. Secrets Broker and polkit confirmation remain fail-closed on both decline and unavailable outcomes. Concurrent confirmation serialization through recovery remains unproven.
 
 ### Verified post-deploy lifecycle evidence
 

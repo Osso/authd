@@ -260,7 +260,7 @@ async fn handle_polkit(
                 PolkitReply::Error { message: e }
             }
         },
-        DialogResult::Denied => PolkitReply::Denied,
+        DialogResult::Declined | DialogResult::Unavailable => PolkitReply::Denied,
         DialogResult::Error => PolkitReply::Error {
             message: "failed to show confirmation dialog".into(),
         },
@@ -372,7 +372,7 @@ async fn show_confirm_session_dialog(
 fn confirm_session_dialog_response(result: DialogResult) -> ConfirmSessionResponse {
     match result {
         DialogResult::Confirmed => ConfirmSessionResponse::Confirmed,
-        DialogResult::Denied => ConfirmSessionResponse::Denied {
+        DialogResult::Declined | DialogResult::Unavailable => ConfirmSessionResponse::Denied {
             reason: "user denied confirmation".into(),
         },
         DialogResult::Error => ConfirmSessionResponse::Error {
@@ -433,14 +433,18 @@ async fn confirmation_response(
         trace,
     )
     .await;
+    if matches!(result, DialogResult::Confirmed) {
+        info!("user confirmed");
+    }
+
+    confirmation_dialog_response(result)
+}
+
+fn confirmation_dialog_response(result: DialogResult) -> AuthResponse {
     match result {
-        DialogResult::Confirmed => {
-            info!("user confirmed");
-            AuthResponse::Success { pid: 0 }
-        }
-        DialogResult::Denied => AuthResponse::Denied {
-            reason: "user cancelled".into(),
-        },
+        DialogResult::Confirmed => AuthResponse::Success { pid: 0 },
+        DialogResult::Declined => AuthResponse::ConfirmationDeclined,
+        DialogResult::Unavailable => AuthResponse::ConfirmationUnavailable,
         DialogResult::Error => AuthResponse::Error {
             message: "failed to show confirmation dialog".into(),
         },

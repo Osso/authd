@@ -59,6 +59,10 @@ pub enum AuthResponse {
     UnknownTarget,
     /// Internal daemon error
     Error { message: String },
+    /// User explicitly declined or cancelled the confirmation dialog.
+    ConfirmationDeclined,
+    /// Confirmation ended without a user decision, such as timeout or recovery.
+    ConfirmationUnavailable,
 }
 
 /// Top-level request envelope read by authd. Keeps the legacy exec/confirm
@@ -466,6 +470,8 @@ mod tests {
             AuthResponse::Error {
                 message: "something went wrong".into(),
             },
+            AuthResponse::ConfirmationDeclined,
+            AuthResponse::ConfirmationUnavailable,
         ];
 
         for response in responses {

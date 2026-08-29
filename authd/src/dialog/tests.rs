@@ -53,7 +53,7 @@ async fn hard_timeout_cancels_dialog_and_recovers_session() {
     )
     .await;
 
-    assert_eq!(result, DialogResult::Denied);
+    assert_eq!(result, DialogResult::Unavailable);
     assert!(cancelled.load(Ordering::SeqCst));
     assert!(recovered.load(Ordering::SeqCst));
 }
@@ -80,7 +80,7 @@ async fn abnormal_dialog_exit_recovers_session() {
     )
     .await;
 
-    assert_eq!(result, DialogResult::Denied);
+    assert_eq!(result, DialogResult::Unavailable);
     assert!(recovered.load(Ordering::SeqCst));
 }
 
@@ -106,8 +106,27 @@ async fn normal_dialog_timeout_does_not_recover_session() {
     )
     .await;
 
-    assert_eq!(result, DialogResult::Denied);
+    assert_eq!(result, DialogResult::Unavailable);
     assert!(!recovered.load(Ordering::SeqCst));
+}
+
+#[cfg(not(coverage))]
+#[test]
+fn dialog_result_preserves_user_decline_and_unavailability() {
+    assert_eq!(
+        map_dialog_result(SdResult::Confirmed),
+        DialogResult::Confirmed
+    );
+    assert_eq!(map_dialog_result(SdResult::Denied), DialogResult::Declined);
+    assert_eq!(
+        map_dialog_result(SdResult::Cancelled),
+        DialogResult::Declined
+    );
+    assert_eq!(
+        map_dialog_result(SdResult::Timeout),
+        DialogResult::Unavailable
+    );
+    assert_eq!(map_dialog_result(SdResult::Error), DialogResult::Error);
 }
 
 #[test]
@@ -223,7 +242,8 @@ async fn dialog_stubs_return_error_with_session_env() {
         DialogResult::Error
     );
     assert_eq!(DialogResult::Confirmed, DialogResult::Confirmed);
-    assert_eq!(DialogResult::Denied, DialogResult::Denied);
+    assert_eq!(DialogResult::Declined, DialogResult::Declined);
+    assert_eq!(DialogResult::Unavailable, DialogResult::Unavailable);
 }
 
 #[tokio::test]

@@ -88,6 +88,8 @@ fn exit_with_response(response: Result<AuthResponse, String>) -> ! {
         Ok(AuthResponse::UnknownTarget) => exit_with_error("no policy for this command"),
         Ok(AuthResponse::AuthFailed) => exit_with_error("authentication failed"),
         Ok(AuthResponse::Error { message }) => exit_with_error(&format!("error - {}", message)),
+        Ok(AuthResponse::ConfirmationDeclined) => exit_with_error("confirmation declined"),
+        Ok(AuthResponse::ConfirmationUnavailable) => exit_with_error("confirmation unavailable"),
         Err(error) if error.contains("connect") => exit_with_error("daemon not running"),
         Err(error) => exit_with_error(&error),
     }

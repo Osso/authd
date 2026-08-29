@@ -38,7 +38,8 @@ static DIALOG_SERIALIZER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DialogResult {
     Confirmed,
-    Denied,
+    Declined,
+    Unavailable,
     Error,
 }
 
@@ -297,7 +298,7 @@ where
                 trace.log("dialog_cancelled_for_recovery");
             }
             if recover().await {
-                DialogResult::Denied
+                DialogResult::Unavailable
             } else {
                 DialogResult::Error
             }
@@ -514,7 +515,8 @@ async fn wait_for_session_unlocked(
 fn map_dialog_result(result: SdResult) -> DialogResult {
     match result {
         SdResult::Confirmed => DialogResult::Confirmed,
-        SdResult::Denied | SdResult::Timeout | SdResult::Cancelled => DialogResult::Denied,
+        SdResult::Denied | SdResult::Cancelled => DialogResult::Declined,
+        SdResult::Timeout => DialogResult::Unavailable,
         SdResult::Error => DialogResult::Error,
     }
 }

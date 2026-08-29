@@ -201,12 +201,36 @@ fn target_session_dialog_results_map_to_protocol_responses() {
         ConfirmSessionResponse::Confirmed
     ));
     assert!(matches!(
-        confirm_session_dialog_response(DialogResult::Denied),
+        confirm_session_dialog_response(DialogResult::Declined),
+        ConfirmSessionResponse::Denied { .. }
+    ));
+    assert!(matches!(
+        confirm_session_dialog_response(DialogResult::Unavailable),
         ConfirmSessionResponse::Denied { .. }
     ));
     assert!(matches!(
         confirm_session_dialog_response(DialogResult::Error),
         ConfirmSessionResponse::Error { .. }
+    ));
+}
+
+#[test]
+fn exec_confirmation_dialog_results_preserve_provenance() {
+    assert!(matches!(
+        confirmation_dialog_response(DialogResult::Confirmed),
+        AuthResponse::Success { pid: 0 }
+    ));
+    assert!(matches!(
+        confirmation_dialog_response(DialogResult::Declined),
+        AuthResponse::ConfirmationDeclined
+    ));
+    assert!(matches!(
+        confirmation_dialog_response(DialogResult::Unavailable),
+        AuthResponse::ConfirmationUnavailable
+    ));
+    assert!(matches!(
+        confirmation_dialog_response(DialogResult::Error),
+        AuthResponse::Error { .. }
     ));
 }
 

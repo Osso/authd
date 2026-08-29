@@ -225,6 +225,14 @@ fn request_confirmation(target: &Path, args: &[String]) -> bool {
             eprintln!("authsudo: {}", reason);
             false
         }
+        Ok(AuthResponse::ConfirmationDeclined) => {
+            eprintln!("authsudo: confirmation declined");
+            false
+        }
+        Ok(AuthResponse::ConfirmationUnavailable) => {
+            eprintln!("authsudo: confirmation unavailable");
+            false
+        }
         Err(e) => {
             eprintln!("authsudo: cannot connect to authd: {}", e);
             false
