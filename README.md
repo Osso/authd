@@ -100,9 +100,7 @@ It builds with `--locked`, installs the authd binaries and service files, reload
 
 ## Verified deployment state
 
-Deployment on 2026-08-05 used authd master `585c146fcaed1965abce47d4a5a54ed8f5d32d45` and Secrets Broker master `352d8b174a03fc76fb7de3dc5a19ff7f45daa041`. Installed `/usr/bin/authd` SHA-256 `86a1412560e66413ddca93b62800a0e464d17d3e3b19951c8cc94e894626027e` matches `target/release/authd`; installed `/usr/bin/secrets-broker` SHA-256 `e285d90fbf0c77d7daaebc1588fccc9a18eba200c26b254e84d104aefa18f23e` matches `target/release/secrets-broker`. `authd.service`, `authd-polkit-agent.service`, and `secrets-broker.service` were restarted and are active.
-
-User-confirmed live Claude Code `mysql-gc` smoke succeeded: the journal showed `agent_name=Claude Code` and approval, followed by a successful typed operation without plaintext fallback. Codex is configured and behaviorally covered, but no live Codex process/session was available for smoke.
+Deployment completed on 2026-08-29 from refusal-provenance behavior commit `2122c4e` and deployment-script commit `7a7e63a`. Installed `/usr/bin/authd` and `target/release/authd` SHA-256 match `871f29f60f811ff459fbde7e6b8d581d2223b2342c28bd7908c15ccc5dd5bf8c`. `authd.service` is active with `MainPID=1223683`, `NRestarts=0`, and `Result=success`; it restarted at `2026-08-29 03:28:24 CDT`. `./run-tests.sh` passed 82 tests at `2122c4e`, followed by a successful workspace check. `authd-polkit-agent.service` is intentionally disabled and inactive; deployment skipped its restart because the desktop/Niri session manages the active agent processes.
 
 ## Policy Configuration
 
