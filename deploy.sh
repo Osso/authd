@@ -22,11 +22,18 @@ authsudo sh -c '
 '
 
 user_runtime_dir="/run/user/$(id -u)"
-XDG_RUNTIME_DIR="$user_runtime_dir" \
-DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime_dir/bus" \
-    systemctl --user daemon-reload
-XDG_RUNTIME_DIR="$user_runtime_dir" \
-DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime_dir/bus" \
-    systemctl --user restart authd-polkit-agent.service
+user_systemctl() {
+	XDG_RUNTIME_DIR="$user_runtime_dir" \
+		DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime_dir/bus" \
+		systemctl --user "$@"
+}
+
+user_systemctl daemon-reload
+if user_systemctl is-enabled --quiet authd-polkit-agent.service ||
+	user_systemctl is-active --quiet authd-polkit-agent.service; then
+	user_systemctl restart authd-polkit-agent.service
+else
+	printf '%s\n' 'authd-polkit-agent.service is disabled and inactive; leaving it stopped'
+fi
 
 systemctl status authd --no-pager -n 0 | head -4

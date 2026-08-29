@@ -96,7 +96,7 @@ Use the repository deployment script:
 ./deploy.sh
 ```
 
-It builds with `--locked`, installs the authd binaries and service files, reloads/restarts the system `authd.service`, and reloads/restarts the current user's `authd-polkit-agent.service`. The separate `session-dialog` project must already have installed `/usr/bin/session-dialog`; authd launches that binary for confirmation dialogs.
+It builds with `--locked`, installs the authd binaries and service files, reloads/restarts the system `authd.service`, and reloads the current user manager. It restarts `authd-polkit-agent.service` only when that unit is enabled or already active; a disabled externally managed agent remains untouched. The separate `session-dialog` project must already have installed `/usr/bin/session-dialog`; authd launches that binary for confirmation dialogs.
 
 ## Verified deployment state
 
