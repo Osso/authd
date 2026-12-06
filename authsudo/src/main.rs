@@ -97,6 +97,11 @@ impl TargetUser {
 
 #[cfg(not(coverage))]
 fn main() {
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("authsudo: not privileged");
+        process::exit(1);
+    }
+
     let real_uid = unsafe { libc::getuid() };
     let invocation = parse_invocation();
     let engine = load_policy_engine();
