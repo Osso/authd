@@ -8,7 +8,6 @@ authors.workspace = true
 [dependencies]
 serde.workspace = true
 rmp-serde.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 toml.workspace = true
