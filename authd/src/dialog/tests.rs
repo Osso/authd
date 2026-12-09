@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(coverage))]
 enum FakeDialogState {
     Running,
-    Exited(SdResult),
+    Exited(DialogResult),
 }
 
 #[cfg(not(coverage))]
@@ -17,16 +17,15 @@ struct FakeDialog {
 
 #[cfg(not(coverage))]
 impl DialogHandle for FakeDialog {
-    fn try_wait(&mut self) -> io::Result<Option<SdResult>> {
+    fn try_wait(&mut self) -> io::Result<Option<DialogResult>> {
         match self.state {
             FakeDialogState::Running => Ok(None),
             FakeDialogState::Exited(result) => Ok(Some(result)),
         }
     }
 
-    fn cancel(&mut self) -> SdResult {
+    fn cancel(&mut self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        SdResult::Cancelled
     }
 }
 
@@ -46,6 +45,7 @@ async fn hard_timeout_cancels_dialog_and_recovers_session() {
         &mut dialog,
         Duration::from_millis(1),
         &trace,
+        DialogResult::Unavailable,
         move || async move {
             recovered_by_task.store(true, Ordering::SeqCst);
             true
@@ -64,7 +64,7 @@ async fn abnormal_dialog_exit_recovers_session() {
     let recovered = Arc::new(AtomicBool::new(false));
     let recovered_by_task = Arc::clone(&recovered);
     let mut dialog = FakeDialog {
-        state: FakeDialogState::Exited(SdResult::Error),
+        state: FakeDialogState::Exited(map_dialog_result(SdResult::Error)),
         cancelled: Arc::new(AtomicBool::new(false)),
     };
     let trace = RequestTrace::new();
@@ -73,6 +73,7 @@ async fn abnormal_dialog_exit_recovers_session() {
         &mut dialog,
         Duration::from_secs(1),
         &trace,
+        DialogResult::Unavailable,
         move || async move {
             recovered_by_task.store(true, Ordering::SeqCst);
             true
@@ -90,7 +91,7 @@ async fn normal_dialog_timeout_does_not_recover_session() {
     let recovered = Arc::new(AtomicBool::new(false));
     let recovered_by_task = Arc::clone(&recovered);
     let mut dialog = FakeDialog {
-        state: FakeDialogState::Exited(SdResult::Timeout),
+        state: FakeDialogState::Exited(map_dialog_result(SdResult::Timeout)),
         cancelled: Arc::new(AtomicBool::new(false)),
     };
     let trace = RequestTrace::new();
@@ -99,6 +100,7 @@ async fn normal_dialog_timeout_does_not_recover_session() {
         &mut dialog,
         Duration::from_secs(1),
         &trace,
+        DialogResult::Unavailable,
         move || async move {
             recovered_by_task.store(true, Ordering::SeqCst);
             true
@@ -127,6 +129,136 @@ fn dialog_result_preserves_user_decline_and_unavailability() {
         DialogResult::Unavailable
     );
     assert_eq!(map_dialog_result(SdResult::Error), DialogResult::Error);
+}
+
+#[cfg(not(coverage))]
+fn session_choices() -> ConfirmSessionChoices {
+    use authd_protocol::ConfirmSessionDecision;
+    ConfirmSessionChoices {
+        decisions: vec![
+            ConfirmSessionDecision {
+                id: 10,
+                label: "Allow once".into(),
+            },
+            ConfirmSessionDecision {
+                id: 20,
+                label: "Allow for this Pi session".into(),
+            },
+            ConfirmSessionDecision {
+                id: 30,
+                label: "Deny".into(),
+            },
+        ],
+        deny: 30,
+        session_label: Some("pi session authd (rootRef)".into()),
+    }
+}
+
+#[cfg(not(coverage))]
+#[test]
+fn typed_selection_config_preserves_prompt_and_session_detail() {
+    let choices = session_choices();
+    let request = ConfirmSessionRequest {
+        target: authd_protocol::ConfirmSessionTarget::Terminal {
+            leader_pid: 4242,
+            leader_start_time: 1234,
+            tty_device: 34816,
+        },
+        target_uid: 1000,
+        title: "Secrets Broker".into(),
+        message: "Unlock credentials?".into(),
+        detail: "mysql-gc:prod-ro".into(),
+        choices: Some(choices.clone()),
+    };
+    let config = selection_config(&request, &choices);
+    assert_eq!(config.timeout_secs, Some(15));
+    assert_eq!(
+        config.kind,
+        SelectionKind::Choice {
+            title: "Secrets Broker".into(),
+            message: "Unlock credentials?".into(),
+            detail: "mysql-gc:prod-ro\npi session authd (rootRef)".into(),
+            decisions: vec![
+                LabeledChoice {
+                    id: DecisionId(10),
+                    label: "Allow once".into()
+                },
+                LabeledChoice {
+                    id: DecisionId(20),
+                    label: "Allow for this Pi session".into()
+                },
+                LabeledChoice {
+                    id: DecisionId(30),
+                    label: "Deny".into()
+                },
+            ],
+            deny: DecisionId(30),
+        }
+    );
+}
+
+#[cfg(not(coverage))]
+#[tokio::test]
+async fn typed_selection_results_survive_supervision_and_map_to_protocol() {
+    use authd_protocol::ConfirmSessionResponse;
+    let choices = session_choices();
+    for (selection, expected) in [
+        (
+            SelectionResult::Choice {
+                decision_id: DecisionId(10),
+            },
+            ConfirmSessionResponse::Selected { decision_id: 10 },
+        ),
+        (
+            SelectionResult::Choice {
+                decision_id: DecisionId(20),
+            },
+            ConfirmSessionResponse::Selected { decision_id: 20 },
+        ),
+        (
+            SelectionResult::Choice {
+                decision_id: DecisionId(30),
+            },
+            ConfirmSessionResponse::Selected { decision_id: 30 },
+        ),
+        (SelectionResult::Denied, ConfirmSessionResponse::Declined),
+        (SelectionResult::Cancelled, ConfirmSessionResponse::Declined),
+        (
+            SelectionResult::Timeout,
+            ConfirmSessionResponse::Unavailable,
+        ),
+        (
+            SelectionResult::Error,
+            ConfirmSessionResponse::Error {
+                message: "failed to show target-session choice dialog or invalid selection".into(),
+            },
+        ),
+    ] {
+        let recovered = Arc::new(AtomicBool::new(false));
+        let mut dialog = FakeDialog {
+            state: FakeDialogState::Exited(map_selection_result(selection)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        let result = supervise_dialog(
+            &mut dialog,
+            Duration::from_secs(1),
+            &RequestTrace::new(),
+            DialogResult::Error,
+            || async {
+                recovered.store(true, Ordering::SeqCst);
+                true
+            },
+        )
+        .await;
+        assert_eq!(
+            crate::confirm_session_choice_response(result, &choices),
+            expected
+        );
+        assert_eq!(
+            recovered.load(Ordering::SeqCst),
+            selection == SelectionResult::Error
+        );
+    }
 }
 
 #[test]
@@ -253,9 +385,18 @@ async fn target_session_dialog_rejects_missing_session_env() {
         1000,
         1000,
         &HashMap::new(),
-        "Secrets Broker",
-        "Unlock credentials?",
-        "mysql-gc:prod-ro",
+        &ConfirmSessionRequest {
+            target: authd_protocol::ConfirmSessionTarget::Terminal {
+                leader_pid: 4242,
+                leader_start_time: 1234,
+                tty_device: 34816,
+            },
+            target_uid: 1000,
+            title: "Secrets Broker".into(),
+            message: "Unlock credentials?".into(),
+            detail: "mysql-gc:prod-ro".into(),
+            choices: None,
+        },
         &trace,
     )
     .await;

@@ -2443,13 +2443,12 @@ dependencies = [
 [[package]]
 name = "session-dialog"
 version = "0.1.0"
-source = "git+https://github.com/Osso/session-dialog?rev=60678798287a1e02acb553e100667cd24c006f13#60678798287a1e02acb553e100667cd24c006f13"
+source = "git+https://github.com/Osso/session-dialog?rev=1f42df28742453a9ae4c58b71dff598de6545d75#1f42df28742453a9ae4c58b71dff598de6545d75"
 dependencies = [
  "iced",
  "iced_sessionlock",
  "rmp-serde",
  "serde",
- "thiserror 2.0.17",
 ]
 
 [[package]]

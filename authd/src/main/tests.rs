@@ -48,6 +48,7 @@ fn confirm_session_request() -> DaemonRequest {
         title: "Secrets Broker".into(),
         message: "Unlock credentials?".into(),
         detail: "mysql-gc:prod-ro".into(),
+        choices: None,
     })
 }
 
@@ -165,12 +166,71 @@ async fn confirm_session_rejects_untrusted_consumer() {
         title: "Secrets Broker".into(),
         message: "Unlock credentials?".into(),
         detail: "mysql-gc:prod-ro".into(),
+        choices: None,
     };
 
     let response =
         confirm_session_response(&caller("/tmp/secrets-broker", 1000), &request, &trace).await;
 
     assert!(matches!(response, ConfirmSessionResponse::Denied { .. }));
+}
+
+#[tokio::test]
+async fn malformed_choices_are_rejected_with_error_before_dialog() {
+    let request = ConfirmSessionRequest {
+        target: pi_agent_target(),
+        target_uid: 1000,
+        title: "Secrets Broker".into(),
+        message: "Unlock credentials?".into(),
+        detail: "mysql-gc:prod-ro".into(),
+        choices: Some(ConfirmSessionChoices {
+            decisions: vec![],
+            deny: 7,
+            session_label: None,
+        }),
+    };
+    let response = confirm_session_response(
+        &caller("/usr/bin/secrets-broker", 981),
+        &request,
+        &RequestTrace::new(),
+    )
+    .await;
+    assert_eq!(
+        response,
+        ConfirmSessionResponse::Error {
+            message: "expected two to four confirmation decisions".into()
+        }
+    );
+}
+
+#[test]
+fn typed_choices_fail_closed_for_unknown_ids_and_legacy_confirmation() {
+    let choices = ConfirmSessionChoices {
+        decisions: vec![
+            authd_protocol::ConfirmSessionDecision {
+                id: 20,
+                label: "Allow once".into(),
+            },
+            authd_protocol::ConfirmSessionDecision {
+                id: 30,
+                label: "Deny".into(),
+            },
+        ],
+        deny: 30,
+        session_label: None,
+    };
+    assert!(matches!(
+        confirm_session_choice_response(DialogResult::Confirmed, &choices),
+        ConfirmSessionResponse::Error { .. }
+    ));
+    assert!(matches!(
+        confirm_session_choice_response(DialogResult::Selected(999), &choices),
+        ConfirmSessionResponse::Error { .. }
+    ));
+    assert!(matches!(
+        confirm_session_dialog_response(DialogResult::Selected(20)),
+        ConfirmSessionResponse::Error { .. }
+    ));
 }
 
 #[test]

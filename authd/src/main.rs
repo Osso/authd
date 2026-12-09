@@ -2,7 +2,9 @@ mod dialog;
 mod session;
 
 use authd_policy::{PolicyDecision, PolicyEngine};
-use authd_protocol::{AuthRequest, AuthResponse, ConfirmSessionRequest, ConfirmSessionResponse};
+use authd_protocol::{
+    AuthRequest, AuthResponse, ConfirmSessionChoices, ConfirmSessionRequest, ConfirmSessionResponse,
+};
 #[cfg(not(coverage))]
 use authd_protocol::{DaemonRequest, PolkitReply, PolkitRequest, SOCKET_PATH};
 #[cfg(not(coverage))]
@@ -261,7 +263,7 @@ async fn handle_polkit(
             }
         },
         DialogResult::Declined | DialogResult::Unavailable => PolkitReply::Denied,
-        DialogResult::Error => PolkitReply::Error {
+        DialogResult::Error | DialogResult::Selected(_) => PolkitReply::Error {
             message: "failed to show confirmation dialog".into(),
         },
     }
@@ -323,6 +325,13 @@ async fn confirm_session_response(
     if let Err(response) = require_secrets_broker_caller(caller) {
         return response;
     }
+    if let Some(choices) = &request.choices
+        && let Err(message) = choices.validate()
+    {
+        return ConfirmSessionResponse::Error {
+            message: message.into(),
+        };
+    }
     let session = match read_validated_confirm_session(request) {
         Ok(session) => session,
         Err(response) => return response,
@@ -356,17 +365,30 @@ async fn show_confirm_session_dialog(
     request: &ConfirmSessionRequest,
     trace: &RequestTrace,
 ) -> ConfirmSessionResponse {
-    let result = show_target_session_dialog(
-        session.uid,
-        session.gid,
-        &session.env,
-        &request.title,
-        &request.message,
-        &request.detail,
-        trace,
-    )
-    .await;
-    confirm_session_dialog_response(result)
+    let result =
+        show_target_session_dialog(session.uid, session.gid, &session.env, request, trace).await;
+    match &request.choices {
+        Some(choices) => confirm_session_choice_response(result, choices),
+        None => confirm_session_dialog_response(result),
+    }
+}
+
+fn confirm_session_choice_response(
+    result: DialogResult,
+    choices: &ConfirmSessionChoices,
+) -> ConfirmSessionResponse {
+    match result {
+        DialogResult::Selected(id)
+            if choices.decisions.iter().any(|decision| decision.id == id) =>
+        {
+            ConfirmSessionResponse::Selected { decision_id: id }
+        }
+        DialogResult::Declined => ConfirmSessionResponse::Declined,
+        DialogResult::Unavailable => ConfirmSessionResponse::Unavailable,
+        _ => ConfirmSessionResponse::Error {
+            message: "failed to show target-session choice dialog or invalid selection".into(),
+        },
+    }
 }
 
 fn confirm_session_dialog_response(result: DialogResult) -> ConfirmSessionResponse {
@@ -375,7 +397,7 @@ fn confirm_session_dialog_response(result: DialogResult) -> ConfirmSessionRespon
         DialogResult::Declined | DialogResult::Unavailable => ConfirmSessionResponse::Denied {
             reason: "user denied confirmation".into(),
         },
-        DialogResult::Error => ConfirmSessionResponse::Error {
+        DialogResult::Error | DialogResult::Selected(_) => ConfirmSessionResponse::Error {
             message: "failed to show target-session confirmation dialog".into(),
         },
     }
@@ -445,7 +467,7 @@ fn confirmation_dialog_response(result: DialogResult) -> AuthResponse {
         DialogResult::Confirmed => AuthResponse::Success { pid: 0 },
         DialogResult::Declined => AuthResponse::ConfirmationDeclined,
         DialogResult::Unavailable => AuthResponse::ConfirmationUnavailable,
-        DialogResult::Error => AuthResponse::Error {
+        DialogResult::Error | DialogResult::Selected(_) => AuthResponse::Error {
             message: "failed to show confirmation dialog".into(),
         },
     }

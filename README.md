@@ -64,7 +64,21 @@ For the Pi/pi-dev family, authd validates the exact process generation and same-
 
 For a configured harness family, authd matches the kernel process command name against the configured `executable_names` (`claude` or `codex`) through one best-effort family boundary. It independently validates the selected live process PID/start time, executable device/inode, target UID/GID, and a same-UID verified terminal origin; the harness must remain in that terminal session, with matching session and nonzero controlling TTY. Wayland/runtime environment and runtime-directory ownership are validated from the harness session, and the harness and terminal leader are rechecked for start-time stability. Authd does not canonicalize launcher files, so a launcher symlink retarget does not affect an already-running process. Claude `!` commands and ordinary Claude shell descendants share the Claude Agent generation; Codex uses its own family.
 
-The broker resolves Agent families in preference order: Pi/pi-dev first, configured Claude/Codex harnesses next, then direct terminal. Authd independently validates the same kind and family named by the broker. Grants do not cross Agent families or process generations. The dialog is launched as the validated target UID/GID with the validated session environment. The response is `Confirmed`, `Denied`, or `Error`. Disconnecting the broker stops response delivery, but authd continues supervising the dialog through teardown and recovery.
+The broker resolves Agent families in preference order: Pi/pi-dev first, configured Claude/Codex harnesses next, then direct terminal. Authd independently validates the same kind and family named by the broker. Grants do not cross Agent families or process generations. The dialog is launched as the validated target UID/GID with the validated session environment. Without choices, the response is `Confirmed`, `Denied`, or `Error`. Disconnecting the broker stops response delivery, but authd continues supervising the dialog through teardown and recovery.
+
+### Typed confirmation choices
+
+`ConfirmSessionRequest.choices` optionally carries `ConfirmSessionChoices`:
+
+- `decisions`: two to four `ConfirmSessionDecision { id: u32, label: String }` entries. IDs must be unique.
+- `deny`: the ID of exactly one offered decision, selected by default or by Escape.
+- `session_label`: optional display text appended to the detail, such as `pi session authd (rootRef)`.
+
+Decision labels must be nonblank, contain no control characters and occupy at most 128 UTF-8 bytes. The optional session label follows the same restrictions with a 256-byte limit. Invalid choices return `Error` before a dialog is launched.
+
+The choice dialog retains the title, message, detail, target validation, session lock serialization and watchdogs of the normal confirmation. A selection returns `Selected { decision_id }`, including the deny ID. Explicit denial or cancellation without a selection returns `Declined`, timeout returns `Unavailable`, and a dialog error returns `Error`. Authd does not interpret IDs or store session grants. The three typed outcomes are returned only for choice requests; an omitted `choices` field preserves the previous MessagePack request representation and responses. A caller requesting choices must not treat a legacy `Confirmed` as a typed grant.
+
+The choice prompt requires a `session-dialog` binary that supports the typed selection protocol (commit `1f42df2` or later).
 
 ## Operational behavior
 

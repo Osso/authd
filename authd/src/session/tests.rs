@@ -63,6 +63,7 @@ impl ProcFixture {
             title: "Secrets Broker".into(),
             message: "Unlock credentials?".into(),
             detail: "mysql-gc:prod-ro".into(),
+            choices: None,
         }
     }
 
@@ -77,6 +78,7 @@ impl ProcFixture {
             title: "Secrets Broker".into(),
             message: "Unlock credentials?".into(),
             detail: "mysql-gc:prod-ro".into(),
+            choices: None,
         }
     }
 
@@ -224,6 +226,7 @@ fn validates_live_agent_after_launcher_retargets() {
         title: "Secrets Broker".into(),
         message: "Unlock credentials?".into(),
         detail: "mysql-gc:prod".into(),
+        choices: None,
     };
 
     let session = validate_confirm_session_at(fixture.root.path(), &request).unwrap();
@@ -267,6 +270,7 @@ fn rejects_configured_agent_without_terminal_origin() {
         title: "Secrets Broker".into(),
         message: "Unlock credentials?".into(),
         detail: "mysql-gc:prod".into(),
+        choices: None,
     };
 
     assert!(matches!(

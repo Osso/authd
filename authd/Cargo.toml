@@ -16,7 +16,7 @@ tracing-subscriber.workspace = true
 thiserror.workspace = true
 anyhow = "1"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-session-dialog = { git = "https://github.com/Osso/session-dialog", rev = "60678798287a1e02acb553e100667cd24c006f13" }
+session-dialog = { git = "https://github.com/Osso/session-dialog", rev = "1f42df28742453a9ae4c58b71dff598de6545d75" }
 
 [dev-dependencies]
 libc = "0.2"

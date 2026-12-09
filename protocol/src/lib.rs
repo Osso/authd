@@ -124,14 +124,80 @@ pub struct ConfirmSessionRequest {
     pub title: String,
     pub message: String,
     pub detail: String,
+    /// Absent for legacy yes/no confirmations. Keep this field last on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<ConfirmSessionChoices>,
+}
+
+/// A caller-defined decision in a typed target-session confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmSessionDecision {
+    pub id: u32,
+    pub label: String,
+}
+
+/// The offered decisions and the ID selected by default or by Escape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmSessionChoices {
+    pub decisions: Vec<ConfirmSessionDecision>,
+    pub deny: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_label: Option<String>,
+}
+
+impl ConfirmSessionChoices {
+    pub const MAX_DECISION_LABEL_BYTES: usize = 128;
+    pub const MAX_SESSION_LABEL_BYTES: usize = 256;
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(2..=4).contains(&self.decisions.len()) {
+            return Err("expected two to four confirmation decisions");
+        }
+        let mut ids = std::collections::HashSet::new();
+        for decision in &self.decisions {
+            if !ids.insert(decision.id) {
+                return Err("duplicate confirmation decision ID");
+            }
+            if !valid_label(&decision.label, Self::MAX_DECISION_LABEL_BYTES) {
+                return Err("invalid confirmation decision label");
+            }
+        }
+        if !ids.contains(&self.deny) {
+            return Err("deny decision ID is not among the offered decisions");
+        }
+        if let Some(label) = &self.session_label
+            && !valid_label(label, Self::MAX_SESSION_LABEL_BYTES)
+        {
+            return Err("invalid session label");
+        }
+        Ok(())
+    }
+}
+
+fn valid_label(label: &str, max_bytes: usize) -> bool {
+    let visible = !label.trim().is_empty();
+    let bounded = label.len() <= max_bytes;
+    visible && bounded && !label.chars().any(char::is_control)
 }
 
 /// Result of a target-session confirmation request.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfirmSessionResponse {
     Confirmed,
-    Denied { reason: String },
-    Error { message: String },
+    Denied {
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
+    /// Typed outcome (including the deny decision ID); only for choice requests.
+    Selected {
+        decision_id: u32,
+    },
+    /// Explicit refusal without a selection; only for choice requests.
+    Declined,
+    /// No user decision; only for choice requests.
+    Unavailable,
 }
 
 /// A polkit `BeginAuthentication` forwarded from `authd-polkit-agent`.
@@ -302,6 +368,7 @@ mod tests {
             title: "Secrets Broker".into(),
             message: "Unlock database credentials?".into(),
             detail: "mysql-gc:prod-ro".into(),
+            choices: None,
         });
 
         let encoded = rmp_serde::to_vec(&request).unwrap();
@@ -341,6 +408,7 @@ mod tests {
             title: "Secrets Broker".into(),
             message: "Unlock database credentials?".into(),
             detail: "mysql-gc:prod-ro".into(),
+            choices: None,
         });
 
         let encoded = rmp_serde::to_vec(&request).unwrap();
@@ -369,6 +437,7 @@ mod tests {
             title: "Secrets Broker".into(),
             message: "Unlock database credentials?".into(),
             detail: "mysql-gc:prod-ro".into(),
+            choices: None,
         });
 
         let encoded = rmp_serde::to_vec(&request).unwrap();
@@ -382,6 +451,193 @@ mod tests {
             }
             other => panic!("expected ConfirmSession, got {other:?}"),
         }
+    }
+
+    // The pre-choice protocol types, kept separate to test actual old wire decoding.
+    #[derive(Debug, Serialize, Deserialize)]
+    struct LegacyConfirmSessionRequest {
+        target: ConfirmSessionTarget,
+        target_uid: u32,
+        title: String,
+        message: String,
+        detail: String,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    enum LegacyDaemonRequest {
+        ConfirmSession(LegacyConfirmSessionRequest),
+    }
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    enum LegacyConfirmSessionResponse {
+        Confirmed,
+        Denied { reason: String },
+        Error { message: String },
+    }
+
+    fn legacy_request() -> LegacyConfirmSessionRequest {
+        LegacyConfirmSessionRequest {
+            target: ConfirmSessionTarget::Terminal {
+                leader_pid: 4242,
+                leader_start_time: 987_654,
+                tty_device: 34816,
+            },
+            target_uid: 1000,
+            title: "Secrets Broker".into(),
+            message: "Unlock credentials?".into(),
+            detail: "mysql-gc:prod-ro".into(),
+        }
+    }
+
+    fn valid_choices() -> ConfirmSessionChoices {
+        ConfirmSessionChoices {
+            decisions: vec![
+                ConfirmSessionDecision {
+                    id: 10,
+                    label: "Allow once".into(),
+                },
+                ConfirmSessionDecision {
+                    id: 20,
+                    label: "Allow for this Pi session".into(),
+                },
+                ConfirmSessionDecision {
+                    id: 30,
+                    label: "Deny".into(),
+                },
+            ],
+            deny: 30,
+            session_label: Some("pi session authd (rootRef)".into()),
+        }
+    }
+
+    #[test]
+    fn legacy_confirm_session_request_is_wire_compatible_in_both_directions() {
+        let original = legacy_request();
+        let legacy_bytes =
+            rmp_serde::to_vec(&LegacyDaemonRequest::ConfirmSession(original)).unwrap();
+        let decoded: DaemonRequest = rmp_serde::from_slice(&legacy_bytes).unwrap();
+        let DaemonRequest::ConfirmSession(request) = &decoded else {
+            panic!("expected ConfirmSession")
+        };
+        assert!(request.choices.is_none());
+        assert_eq!(request.detail, "mysql-gc:prod-ro");
+        let new_bytes = rmp_serde::to_vec(&decoded).unwrap();
+        assert_eq!(new_bytes, legacy_bytes);
+        let LegacyDaemonRequest::ConfirmSession(old) = rmp_serde::from_slice(&new_bytes).unwrap();
+        assert_eq!(old.target, request.target);
+        assert_eq!(old.target_uid, request.target_uid);
+        assert_eq!(old.title, request.title);
+        assert_eq!(old.message, request.message);
+        assert_eq!(old.detail, request.detail);
+    }
+
+    #[test]
+    fn choice_confirm_session_request_roundtrips() {
+        let old = legacy_request();
+        let choices = valid_choices();
+        let request = DaemonRequest::ConfirmSession(ConfirmSessionRequest {
+            target: old.target,
+            target_uid: old.target_uid,
+            title: old.title,
+            message: old.message,
+            detail: old.detail,
+            choices: Some(choices.clone()),
+        });
+        let encoded = rmp_serde::to_vec(&request).unwrap();
+        let DaemonRequest::ConfirmSession(decoded) = rmp_serde::from_slice(&encoded).unwrap()
+        else {
+            panic!("expected ConfirmSession")
+        };
+        assert_eq!(decoded.choices, Some(choices));
+        assert!(rmp_serde::from_slice::<LegacyDaemonRequest>(&encoded).is_err());
+    }
+
+    #[test]
+    fn choice_session_label_may_be_omitted() {
+        let mut choices = valid_choices();
+        choices.session_label = None;
+        let encoded = rmp_serde::to_vec(&choices).unwrap();
+        assert_eq!(
+            rmp_serde::from_slice::<ConfirmSessionChoices>(&encoded).unwrap(),
+            choices
+        );
+    }
+
+    #[test]
+    fn legacy_confirm_session_responses_are_wire_compatible() {
+        for original in [
+            LegacyConfirmSessionResponse::Confirmed,
+            LegacyConfirmSessionResponse::Denied {
+                reason: "user denied".into(),
+            },
+            LegacyConfirmSessionResponse::Error {
+                message: "invalid target".into(),
+            },
+        ] {
+            let old_bytes = rmp_serde::to_vec(&original).unwrap();
+            let decoded: ConfirmSessionResponse = rmp_serde::from_slice(&old_bytes).unwrap();
+            let new_bytes = rmp_serde::to_vec(&decoded).unwrap();
+            assert_eq!(new_bytes, old_bytes);
+            let decoded_old: LegacyConfirmSessionResponse =
+                rmp_serde::from_slice(&new_bytes).unwrap();
+            assert_eq!(decoded_old, original);
+        }
+    }
+
+    #[test]
+    fn typed_confirm_session_responses_cannot_decode_as_legacy_approval() {
+        for original in [
+            ConfirmSessionResponse::Selected { decision_id: 20 },
+            ConfirmSessionResponse::Selected { decision_id: 30 },
+            ConfirmSessionResponse::Declined,
+            ConfirmSessionResponse::Unavailable,
+        ] {
+            let bytes = rmp_serde::to_vec(&original).unwrap();
+            assert_eq!(
+                rmp_serde::from_slice::<ConfirmSessionResponse>(&bytes).unwrap(),
+                original
+            );
+            assert!(rmp_serde::from_slice::<LegacyConfirmSessionResponse>(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn choice_validation_requires_valid_count_unique_ids_deny_and_bounded_labels() {
+        let valid = valid_choices();
+        assert_eq!(valid.validate(), Ok(()));
+        let mut choices = valid.clone();
+        choices.decisions.remove(1);
+        assert_eq!(choices.validate(), Ok(()));
+        choices.decisions.remove(0);
+        assert!(choices.validate().is_err());
+        let mut choices = valid.clone();
+        choices.decisions.push(ConfirmSessionDecision {
+            id: 40,
+            label: "Other".into(),
+        });
+        assert_eq!(choices.validate(), Ok(()));
+        choices.decisions.push(ConfirmSessionDecision {
+            id: 50,
+            label: "Extra".into(),
+        });
+        assert!(choices.validate().is_err());
+        let mut choices = valid.clone();
+        choices.decisions[1].id = choices.deny;
+        assert!(choices.validate().is_err());
+        let mut choices = valid.clone();
+        choices.deny = 999;
+        assert!(choices.validate().is_err());
+        for invalid in [" ".into(), "x\ny".into(), "a".repeat(129)] {
+            let mut choices = valid.clone();
+            choices.decisions[0].label = invalid;
+            assert!(choices.validate().is_err());
+        }
+        let mut choices = valid.clone();
+        choices.session_label = Some("a".repeat(257));
+        assert!(choices.validate().is_err());
+        choices.session_label = None;
+        choices.decisions[0].label = "a".repeat(128);
+        assert_eq!(choices.validate(), Ok(()));
     }
 
     #[test]

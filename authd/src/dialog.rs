@@ -3,10 +3,16 @@
 //! Shows a secure session-lock confirmation dialog via the session-dialog crate.
 
 use crate::RequestTrace;
-use peercred_ipc::CallerInfo;
-use session_dialog::{DialogConfig, DialogKind};
 #[cfg(not(coverage))]
-use session_dialog::{DialogProcess, DialogResult as SdResult, spawn_dialog};
+use authd_protocol::ConfirmSessionChoices;
+use authd_protocol::ConfirmSessionRequest;
+use peercred_ipc::CallerInfo;
+#[cfg(not(coverage))]
+use session_dialog::{
+    DecisionId, DialogProcess, DialogResult as SdResult, LabeledChoice, SelectionConfig,
+    SelectionKind, SelectionProcess, SelectionResult, spawn_dialog, spawn_selection_dialog,
+};
+use session_dialog::{DialogConfig, DialogKind};
 use std::collections::HashMap;
 #[cfg(not(coverage))]
 use std::future::Future;
@@ -38,6 +44,7 @@ static DIALOG_SERIALIZER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DialogResult {
     Confirmed,
+    Selected(u32),
     Declined,
     Unavailable,
     Error,
@@ -52,31 +59,42 @@ pub struct ConfirmationPrompt<'a> {
 
 #[cfg(not(coverage))]
 trait DialogHandle {
-    fn try_wait(&mut self) -> std::io::Result<Option<SdResult>>;
-    fn cancel(&mut self) -> SdResult;
+    fn try_wait(&mut self) -> std::io::Result<Option<DialogResult>>;
+    fn cancel(&mut self);
 }
 
 #[cfg(not(coverage))]
 impl DialogHandle for DialogProcess {
-    fn try_wait(&mut self) -> std::io::Result<Option<SdResult>> {
-        DialogProcess::try_wait(self)
+    fn try_wait(&mut self) -> std::io::Result<Option<DialogResult>> {
+        DialogProcess::try_wait(self).map(|result| result.map(map_dialog_result))
     }
 
-    fn cancel(&mut self) -> SdResult {
-        DialogProcess::cancel(self)
+    fn cancel(&mut self) {
+        DialogProcess::cancel(self);
+    }
+}
+
+#[cfg(not(coverage))]
+impl DialogHandle for SelectionProcess {
+    fn try_wait(&mut self) -> std::io::Result<Option<DialogResult>> {
+        SelectionProcess::try_wait(self).map(|result| result.map(map_selection_result))
+    }
+
+    fn cancel(&mut self) {
+        SelectionProcess::cancel(self);
     }
 }
 
 #[cfg(not(coverage))]
 enum DialogPoll {
     Running,
-    Completed(SdResult),
+    Completed(DialogResult),
     Failed,
 }
 
 #[cfg(not(coverage))]
 enum DialogSupervisionOutcome {
-    Completed(SdResult),
+    Completed(DialogResult),
     Recover { cancel_running_dialog: bool },
 }
 
@@ -166,22 +184,53 @@ pub async fn show_target_session_dialog(
     uid: u32,
     gid: u32,
     env: &HashMap<String, String>,
-    title: &str,
-    message: &str,
-    detail: &str,
+    request: &ConfirmSessionRequest,
     trace: &RequestTrace,
 ) -> DialogResult {
     if !has_reachable_session_env(env) {
         return DialogResult::Error;
     }
-
+    if let Some(choices) = &request.choices {
+        let config = selection_config(request, choices);
+        return spawn_and_supervise_dialog(uid, gid, env, trace, DialogResult::Error, || {
+            spawn_selection_dialog(&config, uid, gid, env, Some(trace.id()))
+        })
+        .await;
+    }
     let config = dialog_config(DialogKind::Generic {
-        title: title.to_string(),
-        message: message.to_string(),
-        detail: detail.to_string(),
+        title: request.title.clone(),
+        message: request.message.clone(),
+        detail: request.detail.clone(),
     });
-
     show_dialog_process(uid, gid, config, env, trace).await
+}
+
+#[cfg(not(coverage))]
+fn selection_config(
+    request: &ConfirmSessionRequest,
+    choices: &ConfirmSessionChoices,
+) -> SelectionConfig {
+    let detail = match &choices.session_label {
+        Some(session_label) => format!("{}\n{session_label}", request.detail),
+        None => request.detail.clone(),
+    };
+    SelectionConfig {
+        kind: SelectionKind::Choice {
+            title: request.title.clone(),
+            message: request.message.clone(),
+            detail,
+            decisions: choices
+                .decisions
+                .iter()
+                .map(|decision| LabeledChoice {
+                    id: DecisionId(decision.id),
+                    label: decision.label.clone(),
+                })
+                .collect(),
+            deny: DecisionId(choices.deny),
+        },
+        timeout_secs: Some(DIALOG_SOFT_TIMEOUT_SECONDS),
+    }
 }
 
 #[cfg(coverage)]
@@ -189,9 +238,7 @@ pub async fn show_target_session_dialog(
     _uid: u32,
     _gid: u32,
     env: &HashMap<String, String>,
-    _title: &str,
-    _message: &str,
-    _detail: &str,
+    _request: &ConfirmSessionRequest,
     _trace: &RequestTrace,
 ) -> DialogResult {
     let _ = has_reachable_session_env(env);
@@ -254,10 +301,25 @@ async fn show_dialog_process(
     env: &HashMap<String, String>,
     trace: &RequestTrace,
 ) -> DialogResult {
+    spawn_and_supervise_dialog(uid, gid, env, trace, DialogResult::Unavailable, || {
+        spawn_dialog(&config, uid, gid, env, Some(trace.id()))
+    })
+    .await
+}
+
+#[cfg(not(coverage))]
+async fn spawn_and_supervise_dialog<H: DialogHandle>(
+    uid: u32,
+    gid: u32,
+    env: &HashMap<String, String>,
+    trace: &RequestTrace,
+    abnormal_exit_result: DialogResult,
+    spawn: impl FnOnce() -> std::io::Result<H>,
+) -> DialogResult {
     let _dialog_slot = DIALOG_SERIALIZER.lock().await;
     trace.log("dialog_slot_acquired");
     trace.log("dialog_spawn_requested");
-    let mut dialog = match spawn_dialog(&config, uid, gid, env, Some(trace.id())) {
+    let mut dialog = match spawn() {
         Ok(dialog) => dialog,
         Err(error) => {
             error!("request_id={} dialog spawn failed: {error}", trace.id());
@@ -266,9 +328,13 @@ async fn show_dialog_process(
     };
     trace.log("dialog_spawned");
 
-    supervise_dialog(&mut dialog, DIALOG_HARD_TIMEOUT, trace, || {
-        recover_session_lock(uid, gid, env, trace)
-    })
+    supervise_dialog(
+        &mut dialog,
+        DIALOG_HARD_TIMEOUT,
+        trace,
+        abnormal_exit_result,
+        || recover_session_lock(uid, gid, env, trace),
+    )
     .await
 }
 
@@ -277,6 +343,7 @@ async fn supervise_dialog<H, R, RecoveryFuture>(
     dialog: &mut H,
     hard_timeout: Duration,
     trace: &RequestTrace,
+    abnormal_exit_result: DialogResult,
     recover: R,
 ) -> DialogResult
 where
@@ -288,19 +355,22 @@ where
     match outcome {
         DialogSupervisionOutcome::Completed(result) => {
             trace.log("dialog_completed");
-            map_dialog_result(result)
+            result
         }
         DialogSupervisionOutcome::Recover {
             cancel_running_dialog,
         } => {
             if cancel_running_dialog {
-                let _ = dialog.cancel();
+                dialog.cancel();
                 trace.log("dialog_cancelled_for_recovery");
             }
-            if recover().await {
+            if !recover().await {
+                return DialogResult::Error;
+            }
+            if cancel_running_dialog {
                 DialogResult::Unavailable
             } else {
-                DialogResult::Error
+                abnormal_exit_result
             }
         }
     }
@@ -315,7 +385,7 @@ async fn wait_for_dialog_outcome<H: DialogHandle>(
     let deadline = tokio::time::Instant::now() + hard_timeout;
     loop {
         match poll_dialog(dialog, trace) {
-            DialogPoll::Completed(SdResult::Error) => {
+            DialogPoll::Completed(DialogResult::Error) => {
                 trace.log("dialog_abnormal_exit");
                 return DialogSupervisionOutcome::Recover {
                     cancel_running_dialog: false,
@@ -518,6 +588,16 @@ fn map_dialog_result(result: SdResult) -> DialogResult {
         SdResult::Denied | SdResult::Cancelled => DialogResult::Declined,
         SdResult::Timeout => DialogResult::Unavailable,
         SdResult::Error => DialogResult::Error,
+    }
+}
+
+#[cfg(not(coverage))]
+fn map_selection_result(result: SelectionResult) -> DialogResult {
+    match result {
+        SelectionResult::Choice { decision_id } => DialogResult::Selected(decision_id.0),
+        SelectionResult::Denied | SelectionResult::Cancelled => DialogResult::Declined,
+        SelectionResult::Timeout => DialogResult::Unavailable,
+        SelectionResult::Error | SelectionResult::Selected { .. } => DialogResult::Error,
     }
 }
 
