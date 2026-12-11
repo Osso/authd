@@ -1,0 +1,292 @@
+//! Client of the local pi server's attestation (`@pi-attest-<uid>`) and approval
+//! (`@pi-approve-<uid>`) sockets: which Pi session a process belongs to, and the user's
+//! answer to a question shown in Pi Desktop. The peer must be the configured pi binary
+//! running `server` as the requester's UID, checked before the request and after the reply.
+
+mod process;
+mod wire;
+
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+
+pub use process::{PidMonitor, requester, start_time};
+use wire::{connect_abstract, encode_line, read_line, remaining, write_all_before};
+
+const ATTEST_LIMIT: usize = 4096;
+const ATTEST_TIMEOUT: Duration = Duration::from_secs(2);
+const REQUEST_LIMIT: usize = 16 * 1024;
+const REPLY_LIMIT: usize = 4096;
+/// Time after `timeoutSecs` for the pi server to deliver its own `timeout` reply.
+const REPLY_GRACE: Duration = Duration::from_secs(5);
+pub const ALLOW_ONCE: &str = "Allow once";
+pub const ALLOW_SESSION: &str = "Allow for this pi session";
+pub const DENY: &str = "Deny";
+
+/// An active Pi session tree the pi server attested for a process.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PiSession {
+    pub root_ref: String,
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Choice {
+    Once,
+    Session,
+    Deny,
+}
+
+/// The question shown in Pi Desktop for requester `pid`.
+pub struct Prompt<'a> {
+    pub pid: u32,
+    pub start_time: u64,
+    pub title: &'a str,
+    pub message: &'a str,
+    pub detail: &'a str,
+}
+
+/// The pi server of one user.
+#[derive(Clone, Debug)]
+pub struct PiServer {
+    uid: u32,
+    binary: PathBuf,
+    attestation_socket: String,
+    approval_socket: String,
+    approval_timeout: Duration,
+    verify: fn(&UnixStream, u32, &Path) -> bool,
+}
+
+impl PiServer {
+    /// The sockets the pi server of `uid` listens on.
+    #[must_use]
+    pub fn for_user(uid: u32, binary: PathBuf, approval_timeout: Duration) -> Self {
+        Self {
+            uid,
+            binary,
+            attestation_socket: format!("@pi-attest-{uid}"),
+            approval_socket: format!("@pi-approve-{uid}"),
+            approval_timeout,
+            verify: process::is_pi_server,
+        }
+    }
+
+    /// A server on the given sockets whose peer is not verified, for tests of callers.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn unverified(attestation_socket: &str, approval_socket: &str, timeout: Duration) -> Self {
+        Self {
+            uid: 0,
+            binary: PathBuf::new(),
+            attestation_socket: attestation_socket.into(),
+            approval_socket: approval_socket.into(),
+            approval_timeout: timeout,
+            verify: |_, _, _| true,
+        }
+    }
+
+    /// The active session tree of process `pid` started at `start_time`; `None` when the pi
+    /// server is unreachable, unverified, or does not know the process.
+    #[must_use]
+    pub fn attest(&self, pid: u32, start_time: u64) -> Option<PiSession> {
+        let deadline = Instant::now() + ATTEST_TIMEOUT;
+        let mut stream = self.connect(&self.attestation_socket)?;
+        let request = encode_line(&ProcessRequest { pid, start_time }, ATTEST_LIMIT)?;
+        write_all_before(&mut stream, &request, deadline)?;
+        let reply = read_line(&mut stream, ATTEST_LIMIT, deadline)?;
+        self.is_server(&stream).then_some(())?;
+        session_from_reply(&reply)
+    }
+
+    /// Whether session tree `root_ref` is still active (not archived, deleted or unknown).
+    #[must_use]
+    pub fn root_is_active(&self, root_ref: &str) -> bool {
+        let deadline = Instant::now() + ATTEST_TIMEOUT;
+        let Some(mut stream) = self.connect(&self.attestation_socket) else {
+            return false;
+        };
+        let reply = encode_line(&RootRequest { root_ref }, ATTEST_LIMIT)
+            .and_then(|request| write_all_before(&mut stream, &request, deadline))
+            .and_then(|()| read_line(&mut stream, ATTEST_LIMIT, deadline));
+        reply.is_some_and(|reply| {
+            self.is_server(&stream)
+                && serde_json::from_slice::<RootReply>(&reply).is_ok_and(|r| r.state == "active")
+        })
+    }
+
+    /// Asks the user in Pi Desktop. Every failure, and the exit of `requester` while the
+    /// question is open (which withdraws it), is an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns why no answer could be obtained.
+    pub fn ask(&self, prompt: &Prompt<'_>, requester: &PidMonitor) -> Result<Choice, String> {
+        let line = encode_line(&self.wire_request(prompt), REQUEST_LIMIT)
+            .ok_or("approval request exceeds the 16 KiB pi server limit")?;
+        let deadline = Instant::now() + self.approval_timeout + REPLY_GRACE;
+        let mut stream = self.connect(&self.approval_socket).ok_or_else(|| {
+            format!(
+                "pi server approval socket {} is unavailable",
+                self.approval_socket
+            )
+        })?;
+        write_all_before(&mut stream, &line, deadline).ok_or("sending the approval failed")?;
+        await_reply(&stream, requester, deadline)?;
+        let reply = read_line(&mut stream, REPLY_LIMIT, deadline)
+            .ok_or("pi server sent no valid approval reply before the deadline")?;
+        if !self.is_server(&stream) {
+            return Err("the approval peer is not the installed pi server".into());
+        }
+        choice_from_reply(&reply)
+    }
+
+    fn wire_request<'a>(&self, prompt: &'a Prompt<'a>) -> WireRequest<'a> {
+        WireRequest {
+            pid: prompt.pid,
+            start_time: prompt.start_time,
+            title: prompt.title,
+            message: prompt.message,
+            detail: prompt.detail,
+            options: [ALLOW_ONCE, ALLOW_SESSION, DENY],
+            timeout_secs: self.approval_timeout.as_secs(),
+        }
+    }
+
+    fn connect(&self, socket: &str) -> Option<UnixStream> {
+        let stream = connect_abstract(socket)?;
+        self.is_server(&stream).then_some(stream)
+    }
+
+    fn is_server(&self, stream: &UnixStream) -> bool {
+        (self.verify)(stream, self.uid, &self.binary)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RootRequest<'a> {
+    root_ref: &'a str,
+}
+
+#[derive(Deserialize)]
+struct RootReply {
+    state: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessRequest {
+    pid: u32,
+    start_time: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+enum ProcessReply {
+    Known {
+        session_id: String,
+        root_ref: String,
+        label: String,
+        state: String,
+    },
+    Unknown,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireRequest<'a> {
+    pid: u32,
+    start_time: u64,
+    title: &'a str,
+    message: &'a str,
+    detail: &'a str,
+    options: [&'a str; 3],
+    timeout_secs: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+enum WireReply {
+    Answered { choice: String },
+    Unknown,
+    Cancelled,
+    Timeout,
+    Error,
+}
+
+fn valid_root_ref(root_ref: &str) -> bool {
+    root_ref.split_once('/').is_some_and(|(host, session)| {
+        !host.is_empty() && !session.is_empty() && !session.contains('/')
+    })
+}
+
+fn session_from_reply(reply: &[u8]) -> Option<PiSession> {
+    match serde_json::from_slice(reply).ok()? {
+        ProcessReply::Known {
+            session_id,
+            root_ref,
+            label,
+            state,
+        } if state == "active" && !session_id.is_empty() && valid_root_ref(&root_ref) => {
+            Some(PiSession { root_ref, label })
+        }
+        _ => None,
+    }
+}
+
+fn choice_from_reply(reply: &[u8]) -> Result<Choice, String> {
+    let reply: WireReply = serde_json::from_slice(reply)
+        .map_err(|error| format!("invalid pi server approval reply: {error}"))?;
+    match reply {
+        WireReply::Answered { choice } => match choice.as_str() {
+            ALLOW_ONCE => Ok(Choice::Once),
+            ALLOW_SESSION => Ok(Choice::Session),
+            DENY => Ok(Choice::Deny),
+            _ => Err(format!(
+                "pi server answered with an unknown choice {choice:?}"
+            )),
+        },
+        WireReply::Unknown => Err("pi server does not attest the requesting process".into()),
+        WireReply::Cancelled => Err("the pi approval was cancelled".into()),
+        WireReply::Timeout => Err("the pi approval timed out".into()),
+        WireReply::Error => Err("pi server could not show the approval".into()),
+    }
+}
+
+/// Waits until the reply is readable or the deadline passes; the requester's exit ends the
+/// wait with an error.
+fn await_reply(
+    stream: &UnixStream,
+    requester: &PidMonitor,
+    deadline: Instant,
+) -> Result<(), String> {
+    let Some(timeout) = remaining(deadline) else {
+        return Ok(());
+    };
+    let timeout = Timespec::try_from(timeout).map_err(|_| "approval timeout is out of range")?;
+    let mut descriptors = [
+        PollFd::new(stream, PollFlags::IN),
+        PollFd::new(requester, PollFlags::IN),
+    ];
+    loop {
+        match poll(&mut descriptors, Some(&timeout)) {
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(format!("waiting for the pi approval failed: {error}")),
+            Ok(_) if !descriptors[1].revents().is_empty() => {
+                return Err("the requester exited before the approval".into());
+            }
+            Ok(_) => return Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

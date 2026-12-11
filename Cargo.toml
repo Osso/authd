@@ -5,6 +5,7 @@ members = [
     "authctl",
     "authsudo",
     "escalate",
+    "pi-session",
     "policy",
     "polkit-agent",
     "protocol",
@@ -19,6 +20,7 @@ authors = ["Alessio Deiana <adeiana@gmail.com>"]
 [workspace.dependencies]
 authd-protocol = { path = "protocol" }
 authd-policy = { path = "policy" }
+pi-session = { path = "pi-session" }
 peercred-ipc = { git = "https://github.com/Osso/peercred-ipc", tag = "raw-protocol-disconnect-v1" }
 serde = { version = "1", features = ["derive"] }
 rmp-serde = "1"

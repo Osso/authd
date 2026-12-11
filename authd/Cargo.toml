@@ -8,6 +8,9 @@ authors.workspace = true
 [dependencies]
 authd-protocol.workspace = true
 authd-policy.workspace = true
+pi-session.workspace = true
+serde_json = "1"
+toml.workspace = true
 peercred-ipc.workspace = true
 serde.workspace = true
 tokio.workspace = true
@@ -19,6 +22,7 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 session-dialog = { git = "https://github.com/Osso/session-dialog", rev = "1f42df28742453a9ae4c58b71dff598de6545d75" }
 
 [dev-dependencies]
+pi-session = { workspace = true, features = ["testing"] }
 libc = "0.2"
 rmp-serde.workspace = true
 tempfile = "3"

@@ -1,4 +1,5 @@
 mod dialog;
+mod pi_sessions;
 mod session;
 
 use authd_policy::{PolicyDecision, PolicyEngine};
@@ -75,6 +76,9 @@ struct AppState {
     /// System-bus connection used to assert polkit authentication responses.
     #[cfg(not(coverage))]
     bus: zbus::Connection,
+    /// authsudo questions for attested Pi sessions go to Pi Desktop.
+    #[cfg(not(coverage))]
+    pi_sessions: Option<Arc<pi_sessions::PiSessions>>,
 }
 
 #[cfg(not(coverage))]
@@ -92,7 +96,20 @@ async fn main() -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("connect system bus: {e}"))?;
 
-    let state = Arc::new(AppState { policy, bus });
+    let pi_sessions = pi_sessions::PiSessions::load(
+        Path::new(pi_sessions::CONFIG_PATH),
+        pi_sessions::STATE_PATH.into(),
+    )?
+    .map(Arc::new);
+    info!(
+        "pi session approval: {}",
+        if pi_sessions.is_some() { "on" } else { "off" }
+    );
+    let state = Arc::new(AppState {
+        policy,
+        bus,
+        pi_sessions,
+    });
 
     let socket_path = std::env::var("AUTHD_SOCKET").unwrap_or_else(|_| SOCKET_PATH.to_string());
     let server = Server::bind(&socket_path)?;
@@ -299,6 +316,12 @@ async fn process_request(
     trace: &RequestTrace,
 ) -> AuthResponse {
     info!("request_id={} auth target={:?}", trace.id(), request.target);
+    if request.confirm_only
+        && is_authsudo(caller)
+        && let Some(response) = pi_session_response(caller, state, trace).await
+    {
+        return response;
+    }
     if request.confirm_only && is_trusted_confirm_consumer(caller) {
         return confirmation_response(caller, request, trace).await;
     }
@@ -410,6 +433,47 @@ fn is_trusted_confirm_consumer(caller: &CallerInfo) -> bool {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| matches!(name, "authsudo" | "config-guard"))
+}
+
+fn is_authsudo(caller: &CallerInfo) -> bool {
+    caller.exe.file_name().and_then(|name| name.to_str()) == Some("authsudo")
+}
+
+/// Pi Desktop's answer when the authsudo caller runs in an attested Pi session; `None` keeps
+/// the session-lock dialog.
+#[cfg(not(coverage))]
+async fn pi_session_response(
+    caller: &CallerInfo,
+    state: &AppState,
+    trace: &RequestTrace,
+) -> Option<AuthResponse> {
+    let sessions = Arc::clone(state.pi_sessions.as_ref()?);
+    let pid = caller.pid;
+    let Ok(command) = authsudo_command_line(pid) else {
+        return Some(AuthResponse::ConfirmationUnavailable);
+    };
+    let response = tokio::task::spawn_blocking(move || sessions.confirm(pid, &command))
+        .await
+        .unwrap_or(Some(AuthResponse::ConfirmationUnavailable));
+    if response.is_some() {
+        trace.log("pi_session_answered");
+    }
+    response
+}
+
+/// The authsudo invocation as typed, such as `authsudo -u allison id`.
+#[cfg(not(coverage))]
+fn authsudo_command_line(pid: u32) -> std::io::Result<String> {
+    let bytes = std::fs::read(format!("/proc/{pid}/cmdline"))?;
+    let args = bytes
+        .split(|byte| *byte == 0)
+        .skip(1)
+        .filter(|arg| !arg.is_empty())
+        .map(String::from_utf8_lossy);
+    Ok(std::iter::once("authsudo".into())
+        .chain(args)
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 fn is_secrets_broker(caller: &CallerInfo) -> bool {
