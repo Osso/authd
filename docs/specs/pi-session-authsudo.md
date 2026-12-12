@@ -15,15 +15,15 @@ Pi Desktop asks for confirmation of authsudo calls from an attested Pi session. 
 
 ### Explicit grant from the Pi session menu
 
-- [ ] authd accepts `PiGrant` requests only from a verified local Pi server connected to the authd Unix socket. authd checks the peer PID and UID from the socket credentials against the configured `pi_binary` running `server`. It uses the authenticated peer UID for all grant operations; the request cannot select a UID.
-- [ ] The `PiGrant` action `List` reports whether a saved grant exists for the authenticated UID and selected `root_ref`. The `Revoke` action removes only that saved grant. Neither operation requires a live worker.
-- [ ] The `PiGrant` action `Grant` requires a registered, live Pi worker identified by its PID and process start time. Pi Desktop offers `Allow for this pi session` and `Deny`, without a one-time option. Before asking for user confirmation and again after approval, authd must obtain attestation from the verified local Pi server that the same worker belongs to the exact selected `root_ref` and that the tree is active. Without approval or either valid attestation, authd must not save a grant.
-- [ ] An explicit grant uses the same durable store, UID and root key, and scope as `Allow for this pi session`. It applies to later authsudo calls for the attested active tree, including any command and any target user that existing policy permits. No `PiGrant` operation executes a command or changes authsudo policy.
+- [x] authd accepts `PiGrant` requests only from a verified local Pi server connected to the authd Unix socket. authd checks the peer PID and UID from the socket credentials against the configured `pi_binary` running `server`. It uses the authenticated peer UID for all grant operations; the request cannot select a UID.
+- [x] The `PiGrant` action `List` reports whether a saved grant exists for the authenticated UID and selected `root_ref`. The `Revoke` action removes only that saved grant. Neither operation requires a live worker.
+- [x] The `PiGrant` action `Grant` requires a registered, live Pi worker identified by its PID and process start time. Pi Desktop offers `Allow for this pi session` and `Deny`, without a one-time option. Before asking for user confirmation and again after approval, authd must obtain attestation from the verified local Pi server that the same worker belongs to the exact selected `root_ref` and that the tree is active. Without approval or either valid attestation, authd must not save a grant.
+- [x] An explicit grant uses the same durable store, UID and root key, and scope as `Allow for this pi session`. It applies to later authsudo calls for the attested active tree, including any command and any target user that existing policy permits. No `PiGrant` operation executes a command or changes authsudo policy.
 
 ## How it works
 
 - Attestation and the question use the pi server's sockets as the Secrets Broker does (`@pi-attest-<uid>`, `@pi-approve-<uid>`). The peer must be `pi_binary` running `server` as the caller's real UID, checked before the request and after the reply. A pi server whose binary was replaced on disk after it started (`/proc/<pid>/exe` ends in ` (deleted)`) still matches its installed path, as in the Secrets Broker.
-- The question shows the session label and the authsudo command line as typed (from `/proc/<pid>/cmdline`, including `-u <user>`).
+- For a command, the question shows the session label and the authsudo command line as typed (from `/proc/<pid>/cmdline`, including `-u <user>`).
 
 ## Known limits
 
