@@ -80,6 +80,10 @@ The choice dialog retains the title, message, detail, target validation, session
 
 The choice prompt requires a `session-dialog` binary that supports the typed selection protocol (commit `1f42df2` or later).
 
+## Pi session approval for authsudo
+
+With `/etc/authd/pi-sessions.toml` (see `etc/authd/pi-sessions.toml.example`), an authsudo call that needs confirmation and comes from a Pi session run by `pi server` is asked in Pi Desktop: Allow once, Allow for this pi session, or Deny. A session approval lets the whole session tree use authsudo without asking until the tree is archived or deleted. Other callers keep the session-lock dialog. See [docs/specs/pi-session-authsudo.md](docs/specs/pi-session-authsudo.md).
+
 ## Operational behavior
 
 ### Confirmation lifecycle

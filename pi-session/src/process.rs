@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -33,10 +34,21 @@ impl ProcessIdentity {
         Some(Self {
             uid: real_uid(&fs::read_to_string(dir.join("status")).ok()?)?,
             start_time: start_time(&fs::read_to_string(dir.join("stat")).ok()?)?,
-            executable: fs::read_link(&exe).ok()?,
+            executable: strip_deleted_suffix(fs::read_link(&exe).ok()?),
             executable_device: metadata.dev(),
             executable_inode: metadata.ino(),
         })
+    }
+}
+
+/// The installed path of a process whose binary was replaced after it started:
+/// `/proc/<pid>/exe` then reads `<path> (deleted)`. The Secrets Broker
+/// compares the same way.
+fn strip_deleted_suffix(path: PathBuf) -> PathBuf {
+    let bytes = path.as_os_str().as_bytes();
+    match bytes.strip_suffix(b" (deleted)") {
+        Some(trimmed) => PathBuf::from(std::ffi::OsStr::from_bytes(trimmed)),
+        None => path,
     }
 }
 
@@ -108,6 +120,20 @@ mod tests {
         assert_eq!(start_time(stat), Some(987_654));
         let status = "Name:\tauthsudo\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n";
         assert_eq!(real_uid(status), Some(1000));
+    }
+
+    /// 2026-12-11: aso's pi server kept running after its binary was
+    /// replaced, and authd stopped attesting its sessions.
+    #[test]
+    fn a_replaced_binary_keeps_its_installed_path() {
+        assert_eq!(
+            strip_deleted_suffix("/home/osso/.local/bin/pi-rust (deleted)".into()),
+            PathBuf::from("/home/osso/.local/bin/pi-rust")
+        );
+        assert_eq!(
+            strip_deleted_suffix("/usr/bin/pi".into()),
+            PathBuf::from("/usr/bin/pi")
+        );
     }
 
     #[test]

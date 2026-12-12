@@ -1,0 +1,7 @@
+# authsudo confirmation for Pi sessions through Pi Desktop (docs/specs/pi-session-authsudo.md).
+# Copy to /etc/authd/pi-sessions.toml; without that file authsudo keeps the session-lock dialog.
+
+# The installed pi binary; its `pi server` must run as the authsudo caller's UID.
+pi_binary = "/home/osso/.local/bin/pi-rust"
+# How long Pi Desktop shows the question (1-600, default 120).
+approval_timeout_secs = 120
