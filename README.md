@@ -146,7 +146,7 @@ auth = "none"
 | Value      | GUI (authctl)                    | CLI (authsudo)                   |
 |------------|----------------------------------|----------------------------------|
 | `none`     | Run immediately                  | Run immediately                  |
-| `confirm`  | Show dialog (default)            | Run immediately (no TTY dialog)  |
+| `confirm`  | Show dialog (default)            | Ask through Pi Desktop for an attested session, otherwise use the session-lock dialog |
 | `password` | Error: use authsudo              | Prompt for password via PAM      |
 | `deny`     | Reject                           | Reject                           |
 
@@ -227,7 +227,9 @@ ln -sf /usr/bin/authd-pkexec /usr/bin/pkexec
 
 ## Example Policies
 
-### Allow wheel group without password
+### Allow the wheel group without confirmation
+
+This example skips confirmation, including Pi Desktop approval. On `aso`, use `auth = "confirm"` instead.
 
 ```toml
 # /etc/authd/policies.d/wheel.toml
