@@ -4,7 +4,7 @@
 //! lets every later authsudo call of that tree run without asking until the tree is archived
 //! or deleted. Enabled by `/etc/authd/pi-sessions.toml`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -88,7 +88,12 @@ impl PiSessions {
         action: PiGrantAction,
     ) -> anyhow::Result<bool> {
         match action {
-            PiGrantAction::List => self.grants.contains(uid, root),
+            PiGrantAction::List => {
+                let generation = server
+                    .active_generation(root)
+                    .ok_or_else(|| anyhow::anyhow!("Cannot verify active Pi session"))?;
+                self.grants.contains(uid, root, generation)
+            }
             PiGrantAction::Revoke => {
                 self.grants.revoke(uid, root)?;
                 Ok(false)
@@ -108,18 +113,39 @@ impl PiSessions {
         pid: u32,
         start_time: u64,
     ) -> anyhow::Result<()> {
-        let attest = || {
-            server
-                .attest(pid, start_time)
-                .filter(|session| session.root_ref == root)
-                .ok_or_else(|| anyhow::anyhow!("Pi cannot verify the selected session"))
-        };
         let worker = PidMonitor::open(pid).ok_or_else(|| anyhow::anyhow!("Pi worker exited"))?;
-        let session = attest()?;
+        let session = server
+            .attest(pid, start_time)
+            .filter(|session| session.root_ref == root && session.authsudo_generation.is_some())
+            .ok_or_else(|| anyhow::anyhow!("Pi cannot verify the selected session"))?;
         confirm_grant(server, &session, pid, start_time, &worker)?;
-        attest()?;
+        self.save_approval(server, uid, &session, pid, start_time)
+    }
+
+    fn save_approval(
+        &self,
+        server: &PiServer,
+        uid: u32,
+        session: &PiSession,
+        pid: u32,
+        start_time: u64,
+    ) -> anyhow::Result<()> {
+        let generation = server
+            .attest(pid, start_time)
+            .filter(|current| {
+                current.root_ref == session.root_ref
+                    && current.authsudo_generation == session.authsudo_generation
+            })
+            .and_then(|current| current.authsudo_generation)
+            .ok_or_else(|| anyhow::anyhow!("Pi session changed during approval"))?;
+        anyhow::ensure!(
+            server.active_generation(&session.root_ref) == Some(generation),
+            "Pi root is no longer active in the approved generation"
+        );
         self.grants
-            .insert(uid, root, |other| server.root_is_active(other))
+            .insert(uid, &session.root_ref, generation, |root| {
+                server.active_generation(root)
+            })
     }
 
     /// The answer for the authsudo process `pid`, or `None` when it is not in an attested Pi
@@ -128,9 +154,13 @@ impl PiSessions {
         let (uid, start_time) = pi_session::requester(pid)?;
         let server = (self.server)(uid);
         let session = server.attest(pid, start_time)?;
+        let Some(generation) = session.authsudo_generation else {
+            tracing::warn!("missing authsudo generation for {}", session.root_ref);
+            return Some(AuthResponse::ConfirmationUnavailable);
+        };
         if self
             .grants
-            .contains(uid, &session.root_ref)
+            .contains(uid, &session.root_ref, generation)
             .unwrap_or_else(|error| {
                 tracing::error!("reading the pi session grant failed: {error}");
                 false
@@ -139,38 +169,25 @@ impl PiSessions {
             tracing::info!("pi session {} has an authsudo grant", session.root_ref);
             return Some(AuthResponse::Success { pid: 0 });
         }
-        let prompt = Prompt {
-            pid,
-            start_time,
-            title: TITLE,
-            message: &format!(
-                "Pi session \"{}\" wants to run as another user",
-                session.label
-            ),
-            detail: command,
-        };
-        let answer = PidMonitor::open(pid)
-            .ok_or_else(|| "the requester exited".to_string())
-            .and_then(|requester| server.ask(&prompt, &requester));
-        Some(self.response(uid, &session, answer, &server))
+        let answer = ask_for_command(&server, &session, pid, start_time, command);
+        Some(Self::response(answer, || {
+            self.save_approval(&server, uid, &session, pid, start_time)
+        }))
     }
 
     fn response(
-        &self,
-        uid: u32,
-        session: &PiSession,
         answer: Result<Choice, String>,
-        server: &PiServer,
+        save: impl FnOnce() -> anyhow::Result<()>,
     ) -> AuthResponse {
         match answer {
             Ok(Choice::Once) => AuthResponse::Success { pid: 0 },
-            Ok(Choice::Session) => {
-                let keep = |root: &str| server.root_is_active(root);
-                if let Err(error) = self.grants.insert(uid, &session.root_ref, keep) {
+            Ok(Choice::Session) => match save() {
+                Ok(()) => AuthResponse::Success { pid: 0 },
+                Err(error) => {
                     tracing::error!("saving the pi session grant failed: {error}");
+                    AuthResponse::ConfirmationUnavailable
                 }
-                AuthResponse::Success { pid: 0 }
-            }
+            },
             Ok(Choice::Deny) => AuthResponse::ConfirmationDeclined,
             Err(error) => {
                 tracing::warn!("pi session approval failed: {error}");
@@ -178,6 +195,27 @@ impl PiSessions {
             }
         }
     }
+}
+
+fn ask_for_command(
+    server: &PiServer,
+    session: &PiSession,
+    pid: u32,
+    start_time: u64,
+    command: &str,
+) -> Result<Choice, String> {
+    let prompt = Prompt {
+        pid,
+        start_time,
+        title: TITLE,
+        message: &format!(
+            "Pi session \"{}\" wants to run as another user",
+            session.label
+        ),
+        detail: command,
+    };
+    let requester = PidMonitor::open(pid).ok_or_else(|| "the requester exited".to_string())?;
+    server.ask(&prompt, &requester)
 }
 
 fn confirm_grant(
@@ -205,7 +243,15 @@ fn confirm_grant(
         .map_err(anyhow::Error::msg)
 }
 
-/// `"<uid> <root_ref>"` entries in a root-only JSON file.
+/// Grants issued before archive tracking belong only to generation zero.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedGrants {
+    Generations(BTreeMap<String, u64>),
+    Initial(BTreeSet<String>),
+}
+
+/// `"<uid> <root_ref>"` to approved archive generation in a root-only JSON file.
 struct Grants {
     path: PathBuf,
     lock: Mutex<()>,
@@ -219,12 +265,12 @@ impl Grants {
         }
     }
 
-    fn contains(&self, uid: u32, root_ref: &str) -> anyhow::Result<bool> {
+    fn contains(&self, uid: u32, root_ref: &str, generation: u64) -> anyhow::Result<bool> {
         let _guard = self
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(self.read()?.contains(&entry(uid, root_ref)))
+        Ok(self.read()?.get(&entry(uid, root_ref)) == Some(&generation))
     }
 
     fn revoke(&self, uid: u32, root_ref: &str) -> anyhow::Result<()> {
@@ -233,34 +279,48 @@ impl Grants {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut grants = self.read()?;
-        if grants.remove(&entry(uid, root_ref)) {
+        if grants.remove(&entry(uid, root_ref)).is_some() {
             self.write(&grants)?;
         }
         Ok(())
     }
 
-    /// Adds the grant and drops this UID's grants whose tree `keep` reports gone.
-    fn insert(&self, uid: u32, root_ref: &str, keep: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+    /// Drop this UID's inactive or superseded grants when saving an approval.
+    fn insert(
+        &self,
+        uid: u32,
+        root_ref: &str,
+        generation: u64,
+        active: impl Fn(&str) -> Option<u64>,
+    ) -> anyhow::Result<()> {
         let _guard = self
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prefix = format!("{uid} ");
         let mut grants = self.read()?;
-        grants.retain(|grant| grant.strip_prefix(&prefix).is_none_or(&keep));
-        grants.insert(entry(uid, root_ref));
+        grants.retain(|grant, saved| {
+            grant
+                .strip_prefix(&prefix)
+                .is_none_or(|root| root == root_ref || active(root) == Some(*saved))
+        });
+        grants.insert(entry(uid, root_ref), generation);
         self.write(&grants)
     }
 
-    fn read(&self) -> anyhow::Result<BTreeSet<String>> {
-        match fs::read(&self.path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeSet::new()),
-            Err(error) => Err(error.into()),
-        }
+    fn read(&self) -> anyhow::Result<BTreeMap<String, u64>> {
+        let bytes = match fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(match serde_json::from_slice(&bytes)? {
+            SavedGrants::Generations(grants) => grants,
+            SavedGrants::Initial(keys) => keys.into_iter().map(|key| (key, 0)).collect(),
+        })
     }
 
-    fn write(&self, grants: &BTreeSet<String>) -> anyhow::Result<()> {
+    fn write(&self, grants: &BTreeMap<String, u64>) -> anyhow::Result<()> {
         let dir = self
             .path
             .parent()

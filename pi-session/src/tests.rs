@@ -12,7 +12,8 @@ fn uid() -> u32 {
 }
 
 /// A one-connection fake pi server: records the request line and sends `reply`.
-fn fake_server(reply: &'static str) -> (String, thread::JoinHandle<serde_json::Value>) {
+fn fake_server(reply: &str) -> (String, thread::JoinHandle<serde_json::Value>) {
+    let reply = reply.to_owned();
     let name = format!(
         "pi-session-test-{}-{}",
         std::process::id(),
@@ -63,6 +64,7 @@ fn attestation_returns_only_active_sessions_with_a_root_ref() {
             Some(PiSession {
                 root_ref: "aso/r1".into(),
                 label: "authd".into(),
+                authsudo_generation: None,
             }),
         ),
         (
@@ -86,16 +88,60 @@ fn attestation_returns_only_active_sessions_with_a_root_ref() {
 }
 
 #[test]
-fn a_root_is_active_only_when_the_server_says_so() {
-    for (reply, active) in [
-        ("{\"state\":\"active\"}\n", true),
-        ("{\"state\":\"archived\"}\n", false),
-        ("{\"status\":\"error\"}\n", false),
+fn an_invalid_generation_does_not_erase_process_attestation() {
+    for (value, expected) in [
+        ("0", Some(0)),
+        ("7", Some(7)),
+        ("null", None),
+        (r#""7""#, None),
+        ("-1", None),
+        ("1.5", None),
+        ("18446744073709551616", None),
+    ] {
+        let reply = format!(
+            "{{\"status\":\"known\",\"sessionId\":\"s\",\"rootRef\":\"aso/r1\",\"label\":\"authd\",\"state\":\"active\",\"authsudoGeneration\":{value}}}\n"
+        );
+        let (socket, server) = fake_server(&reply);
+        let session = trusting(&socket, 1).attest(42, 7).unwrap();
+        assert_eq!(session.authsudo_generation, expected, "{value}");
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn active_generation_is_some_only_for_a_verified_active_root_with_a_valid_generation() {
+    for (reply, expected) in [
+        ("{\"state\":\"active\",\"authsudoGeneration\":0}\n", Some(0)),
+        ("{\"state\":\"active\",\"authsudoGeneration\":7}\n", Some(7)),
+        (
+            "{\"state\":\"active\",\"authsudoGeneration\":18446744073709551615}\n",
+            Some(u64::MAX),
+        ),
+        ("{\"state\":\"active\"}\n", None),
+        ("{\"state\":\"active\",\"authsudoGeneration\":null}\n", None),
+        (
+            "{\"state\":\"active\",\"authsudoGeneration\":\"7\"}\n",
+            None,
+        ),
+        ("{\"state\":\"active\",\"authsudoGeneration\":-1}\n", None),
+        ("{\"state\":\"active\",\"authsudoGeneration\":1.5}\n", None),
+        ("{\"state\":\"active\",\"authsudoGeneration\":true}\n", None),
+        ("{\"state\":\"active\",\"authsudoGeneration\":[]}\n", None),
+        ("{\"state\":\"active\",\"authsudoGeneration\":{}}\n", None),
+        (
+            "{\"state\":\"active\",\"authsudoGeneration\":18446744073709551616}\n",
+            None,
+        ),
+        ("{\"state\":\"archived\",\"authsudoGeneration\":0}\n", None),
+        ("{\"state\":\"archived\",\"authsudoGeneration\":7}\n", None),
+        ("{\"state\":\"archived\"}\n", None),
+        ("{\"status\":\"error\"}\n", None),
+        ("not json\n", None),
     ] {
         let (socket, server) = fake_server(reply);
         assert_eq!(
-            trusting(&socket, 1).root_is_active("aso/r1"),
-            active,
+            trusting(&socket, 1).active_generation("aso/r1"),
+            expected,
             "{reply}"
         );
         assert_eq!(
@@ -103,6 +149,10 @@ fn a_root_is_active_only_when_the_server_says_so() {
             serde_json::json!({"rootRef": "aso/r1"})
         );
     }
+    assert_eq!(
+        trusting("@pi-session-test-nobody-listens", 1).active_generation("aso/r1"),
+        None
+    );
 }
 
 #[test]

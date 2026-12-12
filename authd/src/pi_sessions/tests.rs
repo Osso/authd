@@ -1,3 +1,5 @@
+mod archive;
+
 use super::*;
 use std::io::{BufRead, BufReader, Write};
 use std::os::linux::net::SocketAddrExt;
@@ -48,11 +50,11 @@ impl FakePi {
         let (approve, approve_listener) = listen("approve");
         serve(attest_listener, move |request| {
             if request.get("rootRef").is_some() {
-                return r#"{"state":"active"}"#.into();
+                return r#"{"state":"active","authsudoGeneration":0}"#.into();
             }
             match root {
                 Some((root, state)) => serde_json::json!({"status": "known", "sessionId": "s",
-                    "rootRef": root, "label": "probe", "state": state})
+                    "rootRef": root, "label": "probe", "state": state, "authsudoGeneration":0})
                 .to_string(),
                 None => r#"{"status":"unknown"}"#.into(),
             }
@@ -146,8 +148,10 @@ fn allow_for_this_session_covers_later_calls_of_that_tree_only() {
     ));
     assert_eq!(pi.asked(), 1);
     let uid = pi_session::requester(child.id()).unwrap().0;
-    let saved: BTreeSet<String> = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
-    assert_eq!(saved, BTreeSet::from([format!("{uid} aso/r1")]));
+    assert_eq!(
+        Grants::new(state.clone()).read().unwrap(),
+        BTreeMap::from([(format!("{uid} aso/r1"), 0)])
+    );
     assert_eq!(
         fs::metadata(&state).unwrap().permissions().mode() & 0o777,
         0o600
@@ -191,8 +195,9 @@ fn a_grant_of_an_archived_tree_is_not_used_and_is_dropped_on_the_next_save() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("grants.json");
     let grants = Grants::new(state.clone());
-    grants.insert(1000, "aso/old", |_| true).unwrap();
-    grants.insert(1001, "aso/other-user", |_| false).unwrap();
+    fs::write(&state, r#"["1000 aso/old", "1001 aso/other-user"]"#).unwrap();
+    assert!(grants.contains(1000, "aso/old", 0).unwrap());
+    assert!(!grants.contains(1000, "aso/old", 1).unwrap());
     let pi = FakePi::start(
         Some(("aso/old", "archived")),
         answered(pi_session::ALLOW_ONCE),
@@ -204,14 +209,13 @@ fn a_grant_of_an_archived_tree_is_not_used_and_is_dropped_on_the_next_save() {
             .is_none()
     );
     grants
-        .insert(1000, "aso/new", |root| root != "aso/old")
+        .insert(1000, "aso/new", 1, |root| (root != "aso/old").then_some(0))
         .unwrap();
-    let saved: BTreeSet<String> = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
     assert_eq!(
-        saved,
-        BTreeSet::from([
-            "1000 aso/new".to_string(),
-            "1001 aso/other-user".to_string()
+        grants.read().unwrap(),
+        BTreeMap::from([
+            ("1000 aso/new".to_string(), 1),
+            ("1001 aso/other-user".to_string(), 0)
         ])
     );
 }
@@ -230,8 +234,8 @@ fn the_menu_reads_and_revokes_only_the_selected_users_tree() {
         pi.sessions(&state).confirm(child.id(), "authsudo id")
     ));
     let grants = Grants::new(state.clone());
-    grants.insert(uid, "aso/r2", |_| true).unwrap();
-    grants.insert(uid + 1, "aso/r1", |_| true).unwrap();
+    grants.insert(uid, "aso/r2", 0, |_| Some(0)).unwrap();
+    grants.insert(uid + 1, "aso/r1", 0, |_| Some(0)).unwrap();
     let sessions = pi.sessions(&state);
     let server = (sessions.server)(uid);
     assert!(
@@ -245,9 +249,9 @@ fn the_menu_reads_and_revokes_only_the_selected_users_tree() {
             .unwrap()
     );
     let saved = Grants::new(state.clone());
-    assert!(!saved.contains(uid, "aso/r1").unwrap());
-    assert!(saved.contains(uid, "aso/r2").unwrap());
-    assert!(saved.contains(uid + 1, "aso/r1").unwrap());
+    assert!(!saved.contains(uid, "aso/r1", 0).unwrap());
+    assert!(saved.contains(uid, "aso/r2", 0).unwrap());
+    assert!(saved.contains(uid + 1, "aso/r1", 0).unwrap());
     let deny = FakePi::start(Some(("aso/r1", "active")), answered(pi_session::DENY));
     assert!(matches!(
         deny.sessions(&state).confirm(child.id(), "authsudo id"),
@@ -305,7 +309,7 @@ fn an_archived_worker_cannot_receive_a_grant_after_approval() {
         } else {
             "archived"
         };
-        serde_json::json!({"status":"known", "rootRef":"aso/r1", "sessionId":"r1", "label":"probe", "state":state}).to_string()
+        serde_json::json!({"status":"known", "rootRef":"aso/r1", "sessionId":"r1", "label":"probe", "state":state,"authsudoGeneration":0}).to_string()
     });
     let child = requester();
     let (uid, start) = pi_session::requester(child.id()).unwrap();
@@ -318,6 +322,36 @@ fn an_archived_worker_cannot_receive_a_grant_after_approval() {
     );
     assert_eq!(pi.asked(), 1);
     assert!(!state.exists());
+}
+
+#[test]
+fn an_attested_worker_without_a_generation_cannot_reuse_a_saved_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("grants.json");
+    let child = requester();
+    let (uid, start) = pi_session::requester(child.id()).unwrap();
+    fs::write(&state, format!(r#"["{uid} aso/r1"]"#)).unwrap();
+    let mut pi = FakePi::start(None, answered(pi_session::ALLOW_SESSION));
+    let (address, listener) = listen("missing-generation");
+    pi.attest = address;
+    serve(listener, |_| {
+        r#"{"status":"known","rootRef":"aso/r1","sessionId":"r1","label":"probe","state":"active"}"#
+            .into()
+    });
+    let sessions = pi.sessions(&state);
+    assert!(matches!(
+        sessions.confirm(child.id(), "authsudo id"),
+        Some(AuthResponse::ConfirmationUnavailable)
+    ));
+    let server = (sessions.server)(uid);
+    for action in [PiGrantAction::List, PiGrantAction::Grant(child.id(), start)] {
+        assert!(
+            sessions
+                .manage_for_server(&server, uid, "aso/r1", action)
+                .is_err()
+        );
+    }
+    assert_eq!(pi.asked(), 0);
 }
 
 #[test]

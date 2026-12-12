@@ -32,6 +32,7 @@ pub const DENY: &str = "Deny";
 pub struct PiSession {
     pub root_ref: String,
     pub label: String,
+    pub authsudo_generation: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -108,20 +109,22 @@ impl PiServer {
         session_from_reply(&reply)
     }
 
-    /// Whether session tree `root_ref` is still active (not archived, deleted or unknown).
+    /// The authsudo generation of session tree `root_ref` when the pi server attests it
+    /// as active with a valid generation; `None` when the pi server is unreachable,
+    /// unverified, does not know the root, reports it inactive, or the generation is
+    /// missing or invalid.
     #[must_use]
-    pub fn root_is_active(&self, root_ref: &str) -> bool {
+    pub fn active_generation(&self, root_ref: &str) -> Option<u64> {
         let deadline = Instant::now() + ATTEST_TIMEOUT;
-        let Some(mut stream) = self.connect(&self.attestation_socket) else {
-            return false;
-        };
+        let mut stream = self.connect(&self.attestation_socket)?;
         let reply = encode_line(&RootRequest { root_ref }, ATTEST_LIMIT)
             .and_then(|request| write_all_before(&mut stream, &request, deadline))
-            .and_then(|()| read_line(&mut stream, ATTEST_LIMIT, deadline));
-        reply.is_some_and(|reply| {
-            self.is_server(&stream)
-                && serde_json::from_slice::<RootReply>(&reply).is_ok_and(|r| r.state == "active")
-        })
+            .and_then(|()| read_line(&mut stream, ATTEST_LIMIT, deadline))?;
+        if !self.is_server(&stream) {
+            return None;
+        }
+        let reply: RootReply = serde_json::from_slice(&reply).ok()?;
+        (reply.state == "active").then_some(reply.authsudo_generation)
     }
 
     /// Asks the user in Pi Desktop. Every failure, and the exit of `requester` while the
@@ -204,8 +207,10 @@ struct RootRequest<'a> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RootReply {
     state: String,
+    authsudo_generation: u64,
 }
 
 #[derive(Serialize)]
@@ -227,6 +232,9 @@ enum ProcessReply {
         root_ref: String,
         label: String,
         state: String,
+        // An invalid generation must not turn a known caller into a non-Pi caller.
+        #[serde(default)]
+        authsudo_generation: serde_json::Value,
     },
     Unknown,
 }
@@ -266,8 +274,13 @@ fn session_from_reply(reply: &[u8]) -> Option<PiSession> {
             root_ref,
             label,
             state,
+            authsudo_generation,
         } if state == "active" && !session_id.is_empty() && valid_root_ref(&root_ref) => {
-            Some(PiSession { root_ref, label })
+            Some(PiSession {
+                root_ref,
+                label,
+                authsudo_generation: authsudo_generation.as_u64(),
+            })
         }
         _ => None,
     }
