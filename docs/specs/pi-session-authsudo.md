@@ -8,7 +8,7 @@ An authsudo call from a Pi session is answered in Pi Desktop, and the user can a
 - [x] `Allow once` runs this call only. `Allow for this pi session` runs this call and every later authsudo call of the same session tree (any command, any target user; user decision 2026-12-11) without asking. Policy `deny` and unknown targets are decided by authsudo before authd is asked and stay refused.
 - [x] Another session tree is asked separately.
 - [x] `Deny` fails the call (`confirmation declined`). A timeout, cancel, unknown answer, unreachable or unverified pi server, or the authsudo process exiting fails it (`confirmation unavailable`); there is no fallback to the lock dialog for an attested session.
-- [x] A process the pi server does not attest (a terminal, a TUI session not run by `pi server`, an archived or deleted tree) keeps the session-lock dialog unchanged.
+- [x] A process the pi server does not attest (a terminal, a TUI session not run by `pi server`, an archived or deleted tree, or any process when the pi server is unreachable at attestation) keeps the session-lock dialog unchanged (user decision 2026-12-11: "Keep the lock dialog for them"). Once attested, a failure cannot send the caller back to the lock dialog.
 - [x] Session grants are saved in `/var/lib/authd/pi-session-grants.json` (root, 0600) as `"<uid> <root_ref>"`, so they survive authd, pi server and worker restarts. A grant is used only while the pi server attests the caller's tree as active; saving a grant drops that user's grants whose tree is no longer active.
 - [x] The feature is on only with `/etc/authd/pi-sessions.toml` (`pi_binary`, optional `approval_timeout_secs`, default 120); see `etc/authd/pi-sessions.toml.example`.
 
