@@ -82,7 +82,9 @@ The choice prompt requires a `session-dialog` binary that supports the typed sel
 
 ## Pi session approval for authsudo
 
-With `/etc/authd/pi-sessions.toml` (see `etc/authd/pi-sessions.toml.example`), an authsudo call that needs confirmation and comes from a Pi session run by `pi server` is asked in Pi Desktop: Allow once, Allow for this pi session, or Deny. A session approval lets the whole session tree use authsudo without asking until the tree is archived or deleted. Other callers keep the session-lock dialog. See [docs/specs/pi-session-authsudo.md](docs/specs/pi-session-authsudo.md).
+With `/etc/authd/pi-sessions.toml` (see `etc/authd/pi-sessions.toml.example`), Pi Desktop prompts for authsudo calls that need confirmation from an attested Pi session without a valid grant. The choices are Allow once, Allow for this pi session, and Deny. Callers that Pi does not attest keep the session-lock dialog.
+
+A session grant covers policy-permitted calls in the whole tree. Authd saves the grant for the attested root generation, so it survives restarts in that generation. Archiving the root invalidates saved grants and prevents pending session approvals from granting access after restore. The restored tree needs fresh approval. See [docs/specs/pi-session-authsudo.md](docs/specs/pi-session-authsudo.md).
 
 ## Operational behavior
 
