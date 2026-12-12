@@ -128,6 +128,22 @@ fn approval_sends_the_three_options_and_maps_the_answer() {
 }
 
 #[test]
+fn a_menu_grant_offers_only_session_approval_or_denial() {
+    for choice in [ALLOW_SESSION, DENY, ALLOW_ONCE] {
+        let reply = Box::leak(
+            format!("{{\"status\":\"answered\",\"choice\":\"{choice}\"}}\n").into_boxed_str(),
+        );
+        let (socket, server) = fake_server(reply);
+        let result = trusting(&socket, 30).ask_session_grant(&prompt(), &this_process());
+        assert_eq!(result.is_ok(), choice == ALLOW_SESSION);
+        assert_eq!(
+            server.join().unwrap()["options"],
+            serde_json::json!([ALLOW_SESSION, DENY])
+        );
+    }
+}
+
+#[test]
 fn approval_failures_are_errors() {
     for reply in [
         "{\"status\":\"timeout\"}\n",

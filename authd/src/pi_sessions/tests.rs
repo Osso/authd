@@ -217,6 +217,159 @@ fn a_grant_of_an_archived_tree_is_not_used_and_is_dropped_on_the_next_save() {
 }
 
 #[test]
+fn the_menu_reads_and_revokes_only_the_selected_users_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("grants.json");
+    let pi = FakePi::start(
+        Some(("aso/r1", "active")),
+        answered(pi_session::ALLOW_SESSION),
+    );
+    let child = requester();
+    let uid = pi_session::requester(child.id()).unwrap().0;
+    assert!(is_success(
+        pi.sessions(&state).confirm(child.id(), "authsudo id")
+    ));
+    let grants = Grants::new(state.clone());
+    grants.insert(uid, "aso/r2", |_| true).unwrap();
+    grants.insert(uid + 1, "aso/r1", |_| true).unwrap();
+    let sessions = pi.sessions(&state);
+    let server = (sessions.server)(uid);
+    assert!(
+        sessions
+            .manage_for_server(&server, uid, "aso/r1", PiGrantAction::List)
+            .unwrap()
+    );
+    assert!(
+        !sessions
+            .manage_for_server(&server, uid, "aso/r1", PiGrantAction::Revoke)
+            .unwrap()
+    );
+    let saved = Grants::new(state.clone());
+    assert!(!saved.contains(uid, "aso/r1").unwrap());
+    assert!(saved.contains(uid, "aso/r2").unwrap());
+    assert!(saved.contains(uid + 1, "aso/r1").unwrap());
+    let deny = FakePi::start(Some(("aso/r1", "active")), answered(pi_session::DENY));
+    assert!(matches!(
+        deny.sessions(&state).confirm(child.id(), "authsudo id"),
+        Some(AuthResponse::ConfirmationDeclined)
+    ));
+    assert_eq!(deny.asked(), 1);
+}
+
+#[test]
+fn the_menu_only_saves_an_explicitly_approved_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("grants.json");
+    let child = requester();
+    let (uid, start) = pi_session::requester(child.id()).unwrap();
+    for reply in [
+        answered(pi_session::DENY),
+        answered(pi_session::ALLOW_ONCE),
+        r#"{"status":"cancelled"}"#,
+        r#"{"status":"timeout"}"#,
+        answered(pi_session::ALLOW_SESSION),
+    ] {
+        let pi = FakePi::start(Some(("aso/r1", "active")), reply);
+        let sessions = pi.sessions(&state);
+        let server = (sessions.server)(uid);
+        let granted = sessions.manage_for_server(
+            &server,
+            uid,
+            "aso/r1",
+            PiGrantAction::Grant(child.id(), start),
+        );
+        let approved = reply == answered(pi_session::ALLOW_SESSION);
+        assert_eq!(granted.ok(), approved.then_some(true));
+        assert_eq!(state.exists(), approved);
+        assert_eq!(pi.asked(), 1);
+    }
+    let pi = FakePi::start(Some(("aso/r1", "active")), answered(pi_session::DENY));
+    assert!(is_success(
+        pi.sessions(&state)
+            .confirm(child.id(), "authsudo -u allison id")
+    ));
+    assert_eq!(pi.asked(), 0);
+}
+
+#[test]
+fn an_archived_worker_cannot_receive_a_grant_after_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("grants.json");
+    let mut pi = FakePi::start(None, answered(pi_session::ALLOW_SESSION));
+    let (address, listener) = listen("archive");
+    pi.attest = address;
+    let calls = AtomicUsize::new(0);
+    serve(listener, move |_| {
+        let state = if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            "active"
+        } else {
+            "archived"
+        };
+        serde_json::json!({"status":"known", "rootRef":"aso/r1", "sessionId":"r1", "label":"probe", "state":state}).to_string()
+    });
+    let child = requester();
+    let (uid, start) = pi_session::requester(child.id()).unwrap();
+    let sessions = pi.sessions(&state);
+    let action = PiGrantAction::Grant(child.id(), start);
+    assert!(
+        sessions
+            .manage_for_server(&(sessions.server)(uid), uid, "aso/r1", action)
+            .is_err()
+    );
+    assert_eq!(pi.asked(), 1);
+    assert!(!state.exists());
+}
+
+#[test]
+fn a_menu_grant_requires_the_selected_active_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("grants.json");
+    let child = requester();
+    let (uid, start) = pi_session::requester(child.id()).unwrap();
+    for root in [
+        None,
+        Some(("aso/other", "active")),
+        Some(("aso/r1", "archived")),
+    ] {
+        let pi = FakePi::start(root, answered(pi_session::ALLOW_SESSION));
+        let sessions = pi.sessions(&state);
+        let server = (sessions.server)(uid);
+        let action = PiGrantAction::Grant(child.id(), start);
+        assert!(
+            sessions
+                .manage_for_server(&server, uid, "aso/r1", action)
+                .is_err()
+        );
+        assert!(!state.exists());
+        assert_eq!(pi.asked(), 0);
+    }
+}
+
+#[test]
+fn a_peer_other_than_the_pi_server_cannot_manage_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let pi = FakePi::start(
+        Some(("aso/r1", "active")),
+        answered(pi_session::ALLOW_SESSION),
+    );
+    let sessions = pi.sessions(&dir.path().join("grants.json"));
+    let pid = std::process::id();
+    let (uid, start) = pi_session::requester(pid).unwrap();
+    for action in [
+        PiGrantAction::List,
+        PiGrantAction::Grant(pid, start),
+        PiGrantAction::Revoke,
+    ] {
+        let error = sessions.manage(uid, pid, "aso/r1", action).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Only the local Pi server can manage authsudo access"
+        );
+    }
+    assert_eq!(pi.asked(), 0);
+}
+
+#[test]
 fn a_missing_configuration_disables_pi_session_approval() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("pi-sessions.toml");

@@ -89,6 +89,12 @@ impl PiServer {
         }
     }
 
+    /// Check the requesting socket peer against this user's configured Pi server binary.
+    #[must_use]
+    pub fn is_server_process(&self, pid: u32) -> bool {
+        process::is_server_process(pid, self.uid, &self.binary)
+    }
+
     /// The active session tree of process `pid` started at `start_time`; `None` when the pi
     /// server is unreachable, unverified, or does not know the process.
     #[must_use]
@@ -125,7 +131,32 @@ impl PiServer {
     ///
     /// Returns why no answer could be obtained.
     pub fn ask(&self, prompt: &Prompt<'_>, requester: &PidMonitor) -> Result<Choice, String> {
-        let line = encode_line(&self.wire_request(prompt), REQUEST_LIMIT)
+        self.ask_with_options(prompt, requester, &[ALLOW_ONCE, ALLOW_SESSION, DENY])
+    }
+
+    /// Request a grant without executing a command. No one-time choice applies.
+    ///
+    /// # Errors
+    /// Returns an error on denial, cancellation, invalid response or communication failure.
+    pub fn ask_session_grant(
+        &self,
+        prompt: &Prompt<'_>,
+        worker: &PidMonitor,
+    ) -> Result<(), String> {
+        match self.ask_with_options(prompt, worker, &[ALLOW_SESSION, DENY])? {
+            Choice::Session => Ok(()),
+            Choice::Deny => Err("authsudo access declined".into()),
+            Choice::Once => Err("invalid one-time answer for a session grant".into()),
+        }
+    }
+
+    fn ask_with_options(
+        &self,
+        prompt: &Prompt<'_>,
+        requester: &PidMonitor,
+        options: &[&str],
+    ) -> Result<Choice, String> {
+        let line = encode_line(&self.wire_request(prompt, options), REQUEST_LIMIT)
             .ok_or("approval request exceeds the 16 KiB pi server limit")?;
         let deadline = Instant::now() + self.approval_timeout + REPLY_GRACE;
         let mut stream = self.connect(&self.approval_socket).ok_or_else(|| {
@@ -144,14 +175,14 @@ impl PiServer {
         choice_from_reply(&reply)
     }
 
-    fn wire_request<'a>(&self, prompt: &'a Prompt<'a>) -> WireRequest<'a> {
+    fn wire_request<'a>(&self, prompt: &'a Prompt<'a>, options: &'a [&'a str]) -> WireRequest<'a> {
         WireRequest {
             pid: prompt.pid,
             start_time: prompt.start_time,
             title: prompt.title,
             message: prompt.message,
             detail: prompt.detail,
-            options: [ALLOW_ONCE, ALLOW_SESSION, DENY],
+            options,
             timeout_secs: self.approval_timeout.as_secs(),
         }
     }
@@ -208,7 +239,7 @@ struct WireRequest<'a> {
     title: &'a str,
     message: &'a str,
     detail: &'a str,
-    options: [&'a str; 3],
+    options: &'a [&'a str],
     timeout_secs: u64,
 }
 

@@ -76,6 +76,23 @@ pub enum DaemonRequest {
     Polkit(PolkitRequest),
     /// Secrets Broker request confirmed in the target user's agent or terminal session.
     ConfirmSession(ConfirmSessionRequest),
+    /// Local Pi server only. The root is resolved by the server, not supplied by the UI.
+    PiGrant(String, PiGrantAction),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PiGrantAction {
+    List,
+    /// Registered worker PID and process start time in clock ticks.
+    Grant(u32, u64),
+    Revoke,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PiGrantReply {
+    State(bool),
+    Unavailable,
+    Error(String),
 }
 
 /// Kernel process-name matching rule for a verified agent session.
@@ -301,6 +318,23 @@ mod tests {
     #[test]
     fn wayland_environment_includes_session_id() {
         assert!(wayland_env().contains(&"XDG_SESSION_ID"));
+    }
+
+    #[test]
+    fn pi_grant_client_can_name_the_root_and_worker_but_not_the_user() {
+        let request = HashMap::from([(
+            "PiGrant",
+            ("aso/s1", HashMap::from([("Grant", (1234_u32, 98765_u64))])),
+        )]);
+        let bytes = rmp_serde::to_vec(&request).unwrap();
+        let DaemonRequest::PiGrant(root, action) = rmp_serde::from_slice(&bytes).unwrap() else {
+            panic!("expected a Pi grant");
+        };
+        assert_eq!(root, "aso/s1");
+        assert_eq!(action, PiGrantAction::Grant(1234, 98765));
+        let response = rmp_serde::to_vec(&PiGrantReply::State(true)).unwrap();
+        let fields: HashMap<String, bool> = rmp_serde::from_slice(&response).unwrap();
+        assert_eq!(fields, HashMap::from([("State".into(), true)]));
     }
 
     #[test]

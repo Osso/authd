@@ -7,7 +7,9 @@ use authd_protocol::{
     AuthRequest, AuthResponse, ConfirmSessionChoices, ConfirmSessionRequest, ConfirmSessionResponse,
 };
 #[cfg(not(coverage))]
-use authd_protocol::{DaemonRequest, PolkitReply, PolkitRequest, SOCKET_PATH};
+use authd_protocol::{
+    DaemonRequest, PiGrantAction, PiGrantReply, PolkitReply, PolkitRequest, SOCKET_PATH,
+};
 #[cfg(not(coverage))]
 use dialog::{ConfirmationPrompt, show_confirmation_dialog, show_polkit_dialog};
 use dialog::{DialogResult, show_target_session_dialog};
@@ -162,6 +164,32 @@ async fn handle_connection(conn: Connection, caller: CallerInfo, state: Arc<AppS
         DaemonRequest::ConfirmSession(request) => {
             let response = confirm_session_response(&caller, &request, &trace);
             complete_response(reader, writer, response, &trace).await;
+        }
+        DaemonRequest::PiGrant(root, action) => {
+            let response = pi_grant_response(&caller, root, action, &state);
+            complete_response(reader, writer, response, &trace).await;
+        }
+    }
+}
+
+#[cfg(not(coverage))]
+async fn pi_grant_response(
+    caller: &CallerInfo,
+    root: String,
+    action: PiGrantAction,
+    state: &AppState,
+) -> PiGrantReply {
+    let Some(sessions) = state.pi_sessions.clone() else {
+        return PiGrantReply::Unavailable;
+    };
+    let (uid, pid) = (caller.uid, caller.pid);
+    let task = tokio::task::spawn_blocking(move || sessions.manage(uid, pid, &root, action));
+    match task.await {
+        Ok(Ok(granted)) => PiGrantReply::State(granted),
+        Ok(Err(error)) => PiGrantReply::Error(error.to_string()),
+        Err(error) => {
+            error!("authsudo grant operation failed: {error}");
+            PiGrantReply::Error("authsudo grant operation failed".into())
         }
     }
 }

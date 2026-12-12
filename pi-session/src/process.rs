@@ -77,13 +77,16 @@ pub(crate) fn is_pi_server(stream: &UnixStream, uid: u32, binary: &Path) -> bool
     let Ok(pid) = u32::try_from(peer.pid.as_raw_pid()) else {
         return false;
     };
+    peer.uid.as_raw() == uid && is_server_process(pid, uid, binary)
+}
+
+pub(crate) fn is_server_process(pid: u32, uid: u32, binary: &Path) -> bool {
     let Some(before) = ProcessIdentity::read_stable(pid) else {
         return false;
     };
     let is_server = fs::read(format!("/proc/{pid}/cmdline"))
         .is_ok_and(|args| args.split(|byte| *byte == 0).nth(1) == Some(b"server"));
-    peer.uid.as_raw() == uid
-        && before.uid == uid
+    before.uid == uid
         && before.executable == binary
         && is_server
         && ProcessIdentity::read_stable(pid).as_ref() == Some(&before)

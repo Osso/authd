@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use authd_protocol::AuthResponse;
+use authd_protocol::{AuthResponse, PiGrantAction};
 use pi_session::{Choice, PiServer, PiSession, PidMonitor, Prompt};
 use serde::Deserialize;
 
@@ -64,13 +64,78 @@ impl PiSessions {
         }))
     }
 
+    /// Both uid and server_pid come from socket peer credentials, never from the menu.
+    pub fn manage(
+        &self,
+        uid: u32,
+        server_pid: u32,
+        root: &str,
+        action: PiGrantAction,
+    ) -> anyhow::Result<bool> {
+        let server = (self.server)(uid);
+        anyhow::ensure!(
+            server.is_server_process(server_pid),
+            "Only the local Pi server can manage authsudo access"
+        );
+        self.manage_for_server(&server, uid, root, action)
+    }
+
+    fn manage_for_server(
+        &self,
+        server: &PiServer,
+        uid: u32,
+        root: &str,
+        action: PiGrantAction,
+    ) -> anyhow::Result<bool> {
+        match action {
+            PiGrantAction::List => self.grants.contains(uid, root),
+            PiGrantAction::Revoke => {
+                self.grants.revoke(uid, root)?;
+                Ok(false)
+            }
+            PiGrantAction::Grant(pid, start_time) => {
+                self.request_grant(server, uid, root, pid, start_time)?;
+                Ok(true)
+            }
+        }
+    }
+
+    fn request_grant(
+        &self,
+        server: &PiServer,
+        uid: u32,
+        root: &str,
+        pid: u32,
+        start_time: u64,
+    ) -> anyhow::Result<()> {
+        let attest = || {
+            server
+                .attest(pid, start_time)
+                .filter(|session| session.root_ref == root)
+                .ok_or_else(|| anyhow::anyhow!("Pi cannot verify the selected session"))
+        };
+        let worker = PidMonitor::open(pid).ok_or_else(|| anyhow::anyhow!("Pi worker exited"))?;
+        let session = attest()?;
+        confirm_grant(server, &session, pid, start_time, &worker)?;
+        attest()?;
+        self.grants
+            .insert(uid, root, |other| server.root_is_active(other))
+    }
+
     /// The answer for the authsudo process `pid`, or `None` when it is not in an attested Pi
     /// session (the caller then shows the session-lock dialog). Blocks while Pi Desktop asks.
     pub fn confirm(&self, pid: u32, command: &str) -> Option<AuthResponse> {
         let (uid, start_time) = pi_session::requester(pid)?;
         let server = (self.server)(uid);
         let session = server.attest(pid, start_time)?;
-        if self.grants.contains(uid, &session.root_ref) {
+        if self
+            .grants
+            .contains(uid, &session.root_ref)
+            .unwrap_or_else(|error| {
+                tracing::error!("reading the pi session grant failed: {error}");
+                false
+            })
+        {
             tracing::info!("pi session {} has an authsudo grant", session.root_ref);
             return Some(AuthResponse::Success { pid: 0 });
         }
@@ -115,6 +180,31 @@ impl PiSessions {
     }
 }
 
+fn confirm_grant(
+    server: &PiServer,
+    session: &PiSession,
+    pid: u32,
+    start_time: u64,
+    worker: &PidMonitor,
+) -> anyhow::Result<()> {
+    let prompt = Prompt {
+        pid,
+        start_time,
+        title: "Allow authsudo",
+        message: &format!(
+            "Allow authsudo for Pi session \"{}\" and its sub-agents?",
+            session.label
+        ),
+        detail: &format!(
+            "{}: Permit all commands and target users allowed by policy without further confirmation until you revoke access or archive or delete the session. No command runs now.",
+            session.root_ref
+        ),
+    };
+    server
+        .ask_session_grant(&prompt, worker)
+        .map_err(anyhow::Error::msg)
+}
+
 /// `"<uid> <root_ref>"` entries in a root-only JSON file.
 struct Grants {
     path: PathBuf,
@@ -129,13 +219,24 @@ impl Grants {
         }
     }
 
-    fn contains(&self, uid: u32, root_ref: &str) -> bool {
+    fn contains(&self, uid: u32, root_ref: &str) -> anyhow::Result<bool> {
         let _guard = self
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.read()
-            .is_ok_and(|grants| grants.contains(&entry(uid, root_ref)))
+        Ok(self.read()?.contains(&entry(uid, root_ref)))
+    }
+
+    fn revoke(&self, uid: u32, root_ref: &str) -> anyhow::Result<()> {
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut grants = self.read()?;
+        if grants.remove(&entry(uid, root_ref)) {
+            self.write(&grants)?;
+        }
+        Ok(())
     }
 
     /// Adds the grant and drops this UID's grants whose tree `keep` reports gone.

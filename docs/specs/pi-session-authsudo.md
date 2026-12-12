@@ -13,6 +13,13 @@ Pi Desktop asks for confirmation of authsudo calls from an attested Pi session. 
 - [x] Session grants are saved in `/var/lib/authd/pi-session-grants.json` (root, 0600) as `"<uid> <root_ref>"`, so they survive authd, pi server and worker restarts. A grant is used only while the pi server attests the caller's tree as active; saving a grant drops that user's grants whose tree is no longer active.
 - [x] The feature is on only with `/etc/authd/pi-sessions.toml` (`pi_binary`, optional `approval_timeout_secs`, default 120); see `etc/authd/pi-sessions.toml.example`.
 
+### Explicit grant from the Pi session menu
+
+- [ ] authd accepts `PiGrant` requests only from a verified local Pi server connected to the authd Unix socket. authd checks the peer PID and UID from the socket credentials against the configured `pi_binary` running `server`. It uses the authenticated peer UID for all grant operations; the request cannot select a UID.
+- [ ] The `PiGrant` action `List` reports whether a saved grant exists for the authenticated UID and selected `root_ref`. The `Revoke` action removes only that saved grant. Neither operation requires a live worker.
+- [ ] The `PiGrant` action `Grant` requires a registered, live Pi worker identified by its PID and process start time. Pi Desktop offers `Allow for this pi session` and `Deny`, without a one-time option. Before asking for user confirmation and again after approval, authd must obtain attestation from the verified local Pi server that the same worker belongs to the exact selected `root_ref` and that the tree is active. Without approval or either valid attestation, authd must not save a grant.
+- [ ] An explicit grant uses the same durable store, UID and root key, and scope as `Allow for this pi session`. It applies to later authsudo calls for the attested active tree, including any command and any target user that existing policy permits. No `PiGrant` operation executes a command or changes authsudo policy.
+
 ## How it works
 
 - Attestation and the question use the pi server's sockets as the Secrets Broker does (`@pi-attest-<uid>`, `@pi-approve-<uid>`). The peer must be `pi_binary` running `server` as the caller's real UID, checked before the request and after the reply. A pi server whose binary was replaced on disk after it started (`/proc/<pid>/exe` ends in ` (deleted)`) still matches its installed path, as in the Secrets Broker.
@@ -24,12 +31,16 @@ Pi Desktop asks for confirmation of authsudo calls from an attested Pi session. 
 
 ## Implementation inventory
 
-- `pi-session/`: client of the pi server attestation and approval sockets.
-- `authd/src/pi_sessions.rs`: configuration, the question, saved grants.
-- `authd/src/main.rs`: `pi_session_response` before the lock dialog for authsudo confirm requests.
+- `pi-session/src/lib.rs` and `pi-session/src/process.rs`: Pi server socket client, peer verification, process identity, and session attestation.
+- `protocol/src/lib.rs`: `PiGrant` request, actions, and reply.
+- `authd/src/pi_sessions.rs`: configuration, authsudo call confirmation, and management of the shared grant store.
+- `authd/src/main.rs`: dispatches `PiGrant` using the authenticated socket peer credentials; handles authsudo confirmation separately before the lock dialog.
 
 ## Tests asserting this spec
 
 - `aso` deployment check: compare tracked and installed rules, then run `authsudo id -u` from Pyrun in a fresh Pi session. Deny the Desktop request and verify the command does not run.
 - `pi-session/src/tests.rs`: attestation replies, root state, the three options and wire request, failure replies, an unverified peer, withdrawal when the requester exits.
-- `authd/src/pi_sessions/tests.rs`: once asks every time; session grant reused by a new authd instance, saved 0600, other tree still asked; failures deny; unattested and archived callers get the lock dialog; stale grants dropped; config on/off.
+- `authd/src/pi_sessions/tests.rs`: once asks every time; session grant reused by a new authd instance, saved 0600, other tree still asked; failures deny; unattested and archived callers get the lock dialog; stale grants dropped; config on/off. Menu tests cover non-server peer rejection, list and revoke scoped to the selected UID and root, and grant rejection before confirmation for unknown, wrong, or archived trees.
+- `protocol/src/lib.rs`: wire test for a `PiGrant` request that names the root and worker but not the UID, and for the grant state reply.
+- `authd/src/pi_sessions/tests.rs`: durable reuse after menu approval, denial, cancellation, timeout, invalid one-time approval, and archive during confirmation.
+- `pi-session/src/tests.rs`: the menu offers only the session grant and denial.
