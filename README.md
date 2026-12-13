@@ -84,7 +84,7 @@ The choice prompt requires a `session-dialog` binary that supports the typed sel
 
 On `agent-server`, `deploy.sh` installs only the daemon, its system service, `authsudo`, and the execution-host configuration in `etc/authd/agent-server.toml`. It leaves desktop authentication components and policy files alone.
 
-With `/etc/authd/pi-sessions.toml` (see `etc/authd/pi-sessions.toml.example`), Pi Desktop prompts for authsudo calls that need confirmation from an attested Pi session without a valid grant. The choices are Allow once, Allow for this pi session, and Deny. For confirmation requests, a foreign root on `agent-server` is declined without prompting. Desktop hosts keep the session-lock dialog for callers that Pi does not attest. On `agent-server`, the `require-pi-classification` build checks even immediate policy decisions. Only a verified non-Pi result retains immediate access. Classification errors and outages deny access. Use password-based `sudo` for recovery.
+With `/etc/authd/pi-sessions.toml` (see `etc/authd/pi-sessions.toml.example`), Pi Desktop prompts for authsudo calls that need confirmation from an attested Pi session without a valid grant. The choices are Allow once, Allow for this pi session, and Deny. `agent-server` declines foreign roots without prompting, even for immediate rules. Desktop hosts keep the session-lock dialog for callers that Pi does not attest. On `agent-server`, the `require-pi-classification` build checks even immediate policy decisions. Only a verified non-Pi result retains immediate access. Classification errors and outages deny access. Use password-based `sudo` for recovery.
 
 A session grant covers policy-permitted calls in the whole tree. Authd saves the grant for the attested root generation, so it survives restarts in that generation. Archiving the root invalidates saved grants and prevents pending session approvals from granting access after restore. The restored tree needs fresh approval. See [docs/specs/pi-session-authsudo.md](docs/specs/pi-session-authsudo.md).
 
@@ -149,12 +149,12 @@ auth = "none"
 
 | Value      | GUI (authctl)                    | CLI (authsudo)                   |
 |------------|----------------------------------|----------------------------------|
-| `none`     | Run immediately                  | Run immediately                  |
-| `confirm`  | Show dialog (default)            | Ask through Pi Desktop for an attested session, otherwise use the session-lock dialog |
-| `password` | Error: use authsudo              | Prompt for password via PAM      |
+| `none`     | Run immediately                  | Run immediately on desktops; require Pi classification on `agent-server` |
+| `confirm`  | Show dialog (default)            | Ask Pi Desktop for an attested session. Otherwise use the lock dialog on desktops or refuse on `agent-server`. |
+| `password` | Error: use authsudo              | Same as `confirm` |
 | `deny`     | Reject                           | Reject                           |
 
-**Note:** Password authentication is only supported via `authsudo` in a terminal. The GUI flow intentionally doesn't support password entry.
+Password-based `sudo` is separate from these rules.
 
 ### Matching Rules
 

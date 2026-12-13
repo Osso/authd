@@ -30,7 +30,7 @@ Pi Desktop asks for confirmation of authsudo calls from an attested Pi session. 
 
 ## Known limits
 
-- The pi server and Pi Desktop run as the user. A process of the same user that replaces `pi_binary` and runs its own `server` can answer the question; this is the Secrets Broker's trust model too. The session-lock dialog, which a user process cannot answer, remains for non-Pi callers.
+- The pi server and Pi Desktop run as the user. A process of the same user that replaces `pi_binary` and runs its own `server` can answer the question; this is the Secrets Broker's trust model too. The session-lock dialog, which a user process cannot answer, remains for non-Pi callers on desktop hosts only.
 
 ## Implementation inventory
 
@@ -43,7 +43,7 @@ Pi Desktop asks for confirmation of authsudo calls from an attested Pi session. 
 
 - `aso` deployment check: compare tracked and installed rules, then run `authsudo id -u` from Pyrun in a fresh Pi session. Deny the Desktop request and verify the command does not run.
 - `pi-session/src/tests.rs`: attestation replies, root state, the three options and wire request, failure replies, an unverified peer, withdrawal when the requester exits.
-- `authd/src/pi_sessions/tests.rs`: once asks every time; session grant reused by a new authd instance, saved 0600, other tree still asked; failures deny; unattested and archived callers get the lock dialog; stale grants dropped; config on/off. Menu tests cover non-server peer rejection, list and revoke scoped to the selected UID and root, and grant rejection before confirmation for unknown, wrong, or archived trees.
+- `authd/src/pi_sessions/tests.rs`: once asks every time; session grant reused by a new authd instance, saved 0600, other tree still asked; failures deny; desktop callers without attestation get the lock dialog; headless classification failures deny access; stale grants dropped; config on/off. Menu tests cover non-server peer rejection, list and revoke scoped to the selected UID and root, and grant rejection before confirmation for unknown, wrong, or archived trees.
 - `protocol/src/lib.rs`: wire test for a `PiGrant` request that names the root and worker but not the UID, and for the grant state reply.
 - `authd/src/pi_sessions/tests.rs`: durable reuse after menu approval, denial, cancellation, timeout, invalid one-time approval, and archive during confirmation.
 - `authd/src/pi_sessions/tests/archive.rs`: restore after menu or command approval, and archive during approval.
