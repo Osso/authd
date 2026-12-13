@@ -121,23 +121,19 @@ fn headless_immediate_policy_requires_verified_classification() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("grants.json");
     let child = requester();
-    let check = |pi: &FakePi, immediate| {
+    let check = |pi: &FakePi| {
         let mut sessions = pi.sessions(&state);
         sessions.local_host = Some("agent-server".into());
-        sessions.confirm_headless(child.id(), "authsudo id", immediate)
+        sessions.confirm_headless(child.id(), "authsudo id")
     };
     let mut outside = FakePi::start(None, answered(pi_session::DENY));
     assert!(matches!(
-        check(&outside, true),
-        AuthResponse::Success { .. }
-    ));
-    assert!(matches!(
-        check(&outside, false),
+        check(&outside),
         AuthResponse::ConfirmationDeclined
     ));
     outside.attest.push_str("-offline");
     assert!(matches!(
-        check(&outside, true),
+        check(&outside),
         AuthResponse::ConfirmationUnavailable
     ));
     for (root, status, questions) in [
@@ -147,12 +143,20 @@ fn headless_immediate_policy_requires_verified_classification() {
     ] {
         let pi = FakePi::start(Some((root, status)), answered(pi_session::DENY));
         assert!(matches!(
-            check(&pi, true),
+            check(&pi),
             AuthResponse::ConfirmationDeclined | AuthResponse::ConfirmationUnavailable
         ));
         assert_eq!(pi.asked(), questions);
     }
     assert!(!state.exists());
+    let local = FakePi::start(
+        Some(("agent-server/r", "active")),
+        answered(pi_session::ALLOW_SESSION),
+    );
+    for _ in 0..2 {
+        assert!(matches!(check(&local), AuthResponse::Success { .. }));
+    }
+    assert_eq!(local.asked(), 1);
 }
 
 #[test]

@@ -236,11 +236,6 @@ fn handle_auth_response(response: Result<AuthResponse, IpcError>) -> bool {
     }
 }
 
-#[cfg(all(not(coverage), feature = "require-pi-classification"))]
-fn request_pi_immediate() -> bool {
-    handle_auth_response(IpcClient::call(SOCKET_PATH, &DaemonRequest::PiImmediate))
-}
-
 /// Request confirmation from authd
 #[cfg(not(coverage))]
 fn request_confirmation(_target: &Path, _args: &[String]) -> bool {
@@ -355,15 +350,8 @@ fn enforce_policy(
     };
 
     match decision {
-        PolicyDecision::AllowImmediate =>
-        {
-            #[cfg(feature = "require-pi-classification")]
-            if !request_pi_immediate() {
-                eprintln!("authsudo: authorization denied");
-                process::exit(1);
-            }
-        }
-        PolicyDecision::AllowWithConfirm => {
+        PolicyDecision::AllowImmediate if !cfg!(feature = "require-pi-classification") => {}
+        PolicyDecision::AllowImmediate | PolicyDecision::AllowWithConfirm => {
             if !request_confirmation(&invocation.target, &invocation.target_args) {
                 eprintln!("authsudo: authorization denied");
                 process::exit(1);

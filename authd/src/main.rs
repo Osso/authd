@@ -165,9 +165,8 @@ async fn handle_connection(conn: Connection, caller: CallerInfo, state: Arc<AppS
             let response = confirm_session_response(&caller, &request, &trace);
             complete_response(reader, writer, response, &trace).await;
         }
-        DaemonRequest::PiImmediate | DaemonRequest::PiConfirm => {
-            let immediate = matches!(request, DaemonRequest::PiImmediate);
-            let response = headless_confirmation(&caller, &state, immediate);
+        DaemonRequest::PiConfirm => {
+            let response = headless_confirmation(&caller, &state);
             complete_response(reader, writer, response, &trace).await;
         }
         DaemonRequest::PiGrant(root, action) => {
@@ -178,11 +177,7 @@ async fn handle_connection(conn: Connection, caller: CallerInfo, state: Arc<AppS
 }
 
 #[cfg(not(coverage))]
-async fn headless_confirmation(
-    caller: &CallerInfo,
-    state: &AppState,
-    immediate: bool,
-) -> AuthResponse {
+async fn headless_confirmation(caller: &CallerInfo, state: &AppState) -> AuthResponse {
     let Some(sessions) = state.pi_sessions.clone() else {
         return AuthResponse::ConfirmationUnavailable;
     };
@@ -193,7 +188,7 @@ async fn headless_confirmation(
     let Ok(command) = authsudo_command_line(pid) else {
         return AuthResponse::ConfirmationUnavailable;
     };
-    tokio::task::spawn_blocking(move || sessions.confirm_headless(pid, &command, immediate))
+    tokio::task::spawn_blocking(move || sessions.confirm_headless(pid, &command))
         .await
         .unwrap_or(AuthResponse::ConfirmationUnavailable)
 }

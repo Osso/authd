@@ -169,7 +169,7 @@ impl PiSessions {
         Some(self.confirm_active(&server, &session, (uid, pid, start_time), command))
     }
 
-    pub fn confirm_headless(&self, pid: u32, command: &str, immediate: bool) -> AuthResponse {
+    pub fn confirm_headless(&self, pid: u32, command: &str) -> AuthResponse {
         let Some((uid, start_time)) = pi_session::requester(pid) else {
             return AuthResponse::ConfirmationUnavailable;
         };
@@ -178,7 +178,6 @@ impl PiSessions {
             Ok(Some(session)) if self.local_host.is_some() => {
                 self.confirm_active(&server, &session, (uid, pid, start_time), command)
             }
-            Ok(None) if immediate => AuthResponse::Success { pid: 0 },
             Ok(_) => AuthResponse::ConfirmationDeclined,
             Err(error) => {
                 tracing::warn!("authsudo classification failed: {error}");
