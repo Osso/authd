@@ -14,6 +14,8 @@ Pi Desktop asks for confirmation of authsudo calls from an attested Pi session. 
 - [x] Archiving a local root invalidates both menu and command grants, including pending session approvals, even if authd is offline. A restored session and its descendants need fresh approval. Pi reports the root's `authsudoGeneration` in process and root attestation. A known active session without a valid generation cannot use or receive a grant. Pre-generation grants count only for generation zero.
 - [x] The feature is on only with `/etc/authd/pi-sessions.toml` (`pi_binary`, optional `approval_timeout_secs`, default 120); see `etc/authd/pi-sessions.toml.example`.
 
+- [x] With `local_host` configured, reject commands and grant management for roots on any other host. An approval for an `agent-server` root applies on `agent-server` only. A tool dispatched from another host cannot inherit a grant there.
+
 ### Explicit grant from the Pi session menu
 
 - [x] authd accepts `PiGrant` requests only from a verified local Pi server connected to the authd Unix socket. authd checks the peer PID and UID from the socket credentials against the configured `pi_binary` running `server`. It uses the authenticated peer UID for all grant operations; the request cannot select a UID.

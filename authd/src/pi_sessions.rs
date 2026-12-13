@@ -26,6 +26,8 @@ const DEFAULT_TIMEOUT_SECS: u64 = 120;
 struct Config {
     /// The installed pi binary whose `server` answers for the requester's UID.
     pi_binary: PathBuf,
+    /// When set, only roots on this execution host may receive or use grants.
+    local_host: Option<String>,
     #[serde(default = "default_timeout_secs")]
     approval_timeout_secs: u64,
 }
@@ -35,6 +37,7 @@ const fn default_timeout_secs() -> u64 {
 }
 
 pub struct PiSessions {
+    local_host: Option<String>,
     grants: Grants,
     /// The pi server of a UID; tests replace it with a fake.
     server: Box<dyn Fn(u32) -> PiServer + Send + Sync>,
@@ -59,6 +62,7 @@ impl PiSessions {
         }
         let timeout = Duration::from_secs(config.approval_timeout_secs);
         Ok(Some(Self {
+            local_host: config.local_host,
             grants: Grants::new(state),
             server: Box::new(move |uid| PiServer::for_user(uid, config.pi_binary.clone(), timeout)),
         }))
@@ -80,6 +84,13 @@ impl PiSessions {
         self.manage_for_server(&server, uid, root, action)
     }
 
+    fn local_root(&self, root: &str) -> bool {
+        self.local_host.as_ref().is_none_or(|host| {
+            root.split_once('/')
+                .is_some_and(|(origin, _)| origin == host)
+        })
+    }
+
     fn manage_for_server(
         &self,
         server: &PiServer,
@@ -87,6 +98,7 @@ impl PiSessions {
         root: &str,
         action: PiGrantAction,
     ) -> anyhow::Result<bool> {
+        anyhow::ensure!(self.local_root(root), "The Pi root belongs to another host");
         match action {
             PiGrantAction::List => {
                 let generation = server
@@ -154,6 +166,9 @@ impl PiSessions {
         let (uid, start_time) = pi_session::requester(pid)?;
         let server = (self.server)(uid);
         let session = server.attest(pid, start_time)?;
+        if !self.local_root(&session.root_ref) {
+            return Some(AuthResponse::ConfirmationDeclined);
+        }
         let Some(generation) = session.authsudo_generation else {
             tracing::warn!("missing authsudo generation for {}", session.root_ref);
             return Some(AuthResponse::ConfirmationUnavailable);
