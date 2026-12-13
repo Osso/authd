@@ -14,7 +14,9 @@ Pi Desktop asks for confirmation of authsudo calls from an attested Pi session. 
 - [x] Archiving a local root invalidates both menu and command grants, including pending session approvals, even if authd is offline. A restored session and its descendants need fresh approval. Pi reports the root's `authsudoGeneration` in process and root attestation. A known active session without a valid generation cannot use or receive a grant. Pre-generation grants count only for generation zero.
 - [x] The feature is on only with `/etc/authd/pi-sessions.toml` (`pi_binary`, optional `approval_timeout_secs`, default 120); see `etc/authd/pi-sessions.toml.example`.
 
-- [x] With `local_host` configured, reject authsudo confirmation requests and grant management for roots on any other host. On `agent-server`, even immediate policy decisions require verified classification. Only an explicit non-Pi result keeps immediate access. Active local Pi callers need a current grant or approval. Classification failure, including a Pi outage, denies the call. Password-based `sudo` is independent. An approval for an `agent-server` root applies on `agent-server` only. A tool dispatched from another host cannot inherit a grant there.
+- [x] With `local_host` configured, reject authsudo confirmation requests and grant management for roots on any other host. An approval for an `agent-server` root applies on `agent-server` only. A tool dispatched from another host cannot inherit a grant there.
+- [ ] On `agent-server`, route both immediate (`auth = "none"`) and confirmation decisions through `PiConfirm`. Run a policy-permitted command only after Pi attests the caller to an active local Pi session tree and the caller has a valid session grant or receives approval for the call.
+- [ ] On `agent-server`, deny explicit `unknown` results, classification errors, and Pi outages. Do not fall back to immediate execution or the session-lock dialog. Use password-based `sudo` for SSH administration on `agent-server`; it is independent of authsudo policy.
 
 ### Explicit grant from the Pi session menu
 
