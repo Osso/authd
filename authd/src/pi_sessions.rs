@@ -166,12 +166,40 @@ impl PiSessions {
         let (uid, start_time) = pi_session::requester(pid)?;
         let server = (self.server)(uid);
         let session = server.attest(pid, start_time)?;
+        Some(self.confirm_active(&server, &session, (uid, pid, start_time), command))
+    }
+
+    pub fn confirm_headless(&self, pid: u32, command: &str, immediate: bool) -> AuthResponse {
+        let Some((uid, start_time)) = pi_session::requester(pid) else {
+            return AuthResponse::ConfirmationUnavailable;
+        };
+        let server = (self.server)(uid);
+        match server.classify(pid, start_time) {
+            Ok(Some(session)) if self.local_host.is_some() => {
+                self.confirm_active(&server, &session, (uid, pid, start_time), command)
+            }
+            Ok(None) if immediate => AuthResponse::Success { pid: 0 },
+            Ok(_) => AuthResponse::ConfirmationDeclined,
+            Err(error) => {
+                tracing::warn!("authsudo classification failed: {error}");
+                AuthResponse::ConfirmationUnavailable
+            }
+        }
+    }
+
+    fn confirm_active(
+        &self,
+        server: &PiServer,
+        session: &PiSession,
+        (uid, pid, start_time): (u32, u32, u64),
+        command: &str,
+    ) -> AuthResponse {
         if !self.local_root(&session.root_ref) {
-            return Some(AuthResponse::ConfirmationDeclined);
+            return AuthResponse::ConfirmationDeclined;
         }
         let Some(generation) = session.authsudo_generation else {
             tracing::warn!("missing authsudo generation for {}", session.root_ref);
-            return Some(AuthResponse::ConfirmationUnavailable);
+            return AuthResponse::ConfirmationUnavailable;
         };
         if self
             .grants
@@ -182,12 +210,12 @@ impl PiSessions {
             })
         {
             tracing::info!("pi session {} has an authsudo grant", session.root_ref);
-            return Some(AuthResponse::Success { pid: 0 });
+            return AuthResponse::Success { pid: 0 };
         }
-        let answer = ask_for_command(&server, &session, pid, start_time, command);
-        Some(Self::response(answer, || {
-            self.save_approval(&server, uid, &session, pid, start_time)
-        }))
+        let answer = ask_for_command(server, session, pid, start_time, command);
+        Self::response(answer, || {
+            self.save_approval(server, uid, session, pid, start_time)
+        })
     }
 
     fn response(

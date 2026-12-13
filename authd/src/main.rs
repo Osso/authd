@@ -165,11 +165,37 @@ async fn handle_connection(conn: Connection, caller: CallerInfo, state: Arc<AppS
             let response = confirm_session_response(&caller, &request, &trace);
             complete_response(reader, writer, response, &trace).await;
         }
+        DaemonRequest::PiImmediate | DaemonRequest::PiConfirm => {
+            let immediate = matches!(request, DaemonRequest::PiImmediate);
+            let response = headless_confirmation(&caller, &state, immediate);
+            complete_response(reader, writer, response, &trace).await;
+        }
         DaemonRequest::PiGrant(root, action) => {
             let response = pi_grant_response(&caller, root, action, &state);
             complete_response(reader, writer, response, &trace).await;
         }
     }
+}
+
+#[cfg(not(coverage))]
+async fn headless_confirmation(
+    caller: &CallerInfo,
+    state: &AppState,
+    immediate: bool,
+) -> AuthResponse {
+    let Some(sessions) = state.pi_sessions.clone() else {
+        return AuthResponse::ConfirmationUnavailable;
+    };
+    let pid = caller.pid;
+    if !is_authsudo(caller) {
+        return AuthResponse::ConfirmationDeclined;
+    }
+    let Ok(command) = authsudo_command_line(pid) else {
+        return AuthResponse::ConfirmationUnavailable;
+    };
+    tokio::task::spawn_blocking(move || sessions.confirm_headless(pid, &command, immediate))
+        .await
+        .unwrap_or(AuthResponse::ConfirmationUnavailable)
 }
 
 #[cfg(not(coverage))]

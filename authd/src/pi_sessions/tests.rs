@@ -117,6 +117,45 @@ fn is_success(response: Option<AuthResponse>) -> bool {
 }
 
 #[test]
+fn headless_immediate_policy_requires_verified_classification() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("grants.json");
+    let child = requester();
+    let check = |pi: &FakePi, immediate| {
+        let mut sessions = pi.sessions(&state);
+        sessions.local_host = Some("agent-server".into());
+        sessions.confirm_headless(child.id(), "authsudo id", immediate)
+    };
+    let mut outside = FakePi::start(None, answered(pi_session::DENY));
+    assert!(matches!(
+        check(&outside, true),
+        AuthResponse::Success { .. }
+    ));
+    assert!(matches!(
+        check(&outside, false),
+        AuthResponse::ConfirmationDeclined
+    ));
+    outside.attest.push_str("-offline");
+    assert!(matches!(
+        check(&outside, true),
+        AuthResponse::ConfirmationUnavailable
+    ));
+    for (root, status, questions) in [
+        ("agent-server/r", "active", 1),
+        ("aso/r", "active", 0),
+        ("agent-server/r", "archived", 0),
+    ] {
+        let pi = FakePi::start(Some((root, status)), answered(pi_session::DENY));
+        assert!(matches!(
+            check(&pi, true),
+            AuthResponse::ConfirmationDeclined | AuthResponse::ConfirmationUnavailable
+        ));
+        assert_eq!(pi.asked(), questions);
+    }
+    assert!(!state.exists());
+}
+
+#[test]
 fn remote_root_cannot_use_a_saved_grant_or_receive_one() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("grants.json");

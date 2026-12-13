@@ -78,6 +78,10 @@ pub enum DaemonRequest {
     ConfirmSession(ConfirmSessionRequest),
     /// Local Pi server only. The root is resolved by the server, not supplied by the UI.
     PiGrant(String, PiGrantAction),
+    /// Check an otherwise immediate authsudo call on the headless host.
+    PiImmediate,
+    /// Require Pi confirmation even for a caller outside an active tree.
+    PiConfirm,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
