@@ -10,10 +10,12 @@
 use authd_policy::CallerInfo;
 #[cfg(not(coverage))]
 use authd_policy::{CallerInfo, PolicyDecision, PolicyEngine};
+#[cfg(all(not(coverage), not(feature = "require-pi-classification")))]
+use authd_protocol::{AuthRequest, collect_wayland_env};
 #[cfg(not(coverage))]
-use authd_protocol::{AuthRequest, AuthResponse, DaemonRequest, SOCKET_PATH, collect_wayland_env};
+use authd_protocol::{AuthResponse, DaemonRequest, SOCKET_PATH};
 #[cfg(not(coverage))]
-use peercred_ipc::Client as IpcClient;
+use peercred_ipc::{Client as IpcClient, IpcError};
 use std::env;
 #[cfg(not(coverage))]
 use std::os::unix::process::CommandExt;
@@ -210,21 +212,9 @@ fn resolve_path(cmd: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Request confirmation from authd via session-lock dialog
 #[cfg(not(coverage))]
-fn request_confirmation(target: &Path, args: &[String]) -> bool {
-    let request = AuthRequest {
-        target: target.to_path_buf(),
-        args: args.to_vec(),
-        env: collect_wayland_env(),
-        password: String::new(),
-        confirm_only: true,
-        prompt_title: None,
-        prompt_message: None,
-        prompt_detail: None,
-    };
-
-    match IpcClient::call(SOCKET_PATH, &DaemonRequest::Exec(request)) {
+fn handle_auth_response(response: Result<AuthResponse, IpcError>) -> bool {
+    match response {
         Ok(AuthResponse::Success { .. }) => true,
         Ok(AuthResponse::Denied { reason }) => {
             eprintln!("authsudo: {}", reason);
@@ -244,6 +234,33 @@ fn request_confirmation(target: &Path, args: &[String]) -> bool {
         }
         _ => false,
     }
+}
+
+#[cfg(all(not(coverage), feature = "require-pi-classification"))]
+fn request_pi_immediate() -> bool {
+    handle_auth_response(IpcClient::call(SOCKET_PATH, &DaemonRequest::PiImmediate))
+}
+
+/// Request confirmation from authd
+#[cfg(not(coverage))]
+fn request_confirmation(_target: &Path, _args: &[String]) -> bool {
+    #[cfg(feature = "require-pi-classification")]
+    let response = IpcClient::call(SOCKET_PATH, &DaemonRequest::PiConfirm);
+    #[cfg(not(feature = "require-pi-classification"))]
+    let response = {
+        let request = AuthRequest {
+            target: _target.to_path_buf(),
+            args: _args.to_vec(),
+            env: collect_wayland_env(),
+            password: String::new(),
+            confirm_only: true,
+            prompt_title: None,
+            prompt_message: None,
+            prompt_detail: None,
+        };
+        IpcClient::call(SOCKET_PATH, &DaemonRequest::Exec(request))
+    };
+    handle_auth_response(response)
 }
 
 /// Parse -u/--user flag from arguments
@@ -338,7 +355,14 @@ fn enforce_policy(
     };
 
     match decision {
-        PolicyDecision::AllowImmediate => {}
+        PolicyDecision::AllowImmediate =>
+        {
+            #[cfg(feature = "require-pi-classification")]
+            if !request_pi_immediate() {
+                eprintln!("authsudo: authorization denied");
+                process::exit(1);
+            }
+        }
         PolicyDecision::AllowWithConfirm => {
             if !request_confirmation(&invocation.target, &invocation.target_args) {
                 eprintln!("authsudo: authorization denied");

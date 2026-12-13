@@ -7,6 +7,9 @@ edition = "2024"
 name = "authsudo"
 path = "src/main.rs"
 
+[features]
+require-pi-classification = []
+
 [dependencies]
 authd-policy = { path = "../policy" }
 authd-protocol = { path = "../protocol" }

@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 
 # The headless hub has no graphical polkit agent or pkexec replacement.
 if [[ $(uname -n) == agent-server ]]; then
-    cargo build --release --locked -p authd -p authsudo
+    cargo build --release --locked -p authd -p authsudo --features authsudo/require-pi-classification
     authsudo sh -ec '
         install -Dm644 etc/authd/agent-server.toml /etc/authd/pi-sessions.toml
         install -m755 target/release/authd /usr/bin/authd
