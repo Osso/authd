@@ -96,17 +96,42 @@ impl PiServer {
         process::is_server_process(pid, self.uid, &self.binary)
     }
 
+    /// Classify process `pid` started at `start_time` through the verified pi server.
+    ///
+    /// `Ok(Some(_))` is a verified active session, and `Ok(None)` is a verified explicit
+    /// unknown process. Every unavailable, unverified, malformed, archived, deleted, or
+    /// otherwise inactive outcome is an error, so callers cannot mistake it for verified
+    /// unknown.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the process could not be classified as verified unknown or active.
+    pub fn classify(&self, pid: u32, start_time: u64) -> Result<Option<PiSession>, String> {
+        let deadline = Instant::now() + ATTEST_TIMEOUT;
+        let mut stream = self.connect(&self.attestation_socket).ok_or_else(|| {
+            format!(
+                "pi server attestation socket {} is unavailable or its peer is not verified",
+                self.attestation_socket
+            )
+        })?;
+        let request = encode_line(&ProcessRequest { pid, start_time }, ATTEST_LIMIT)
+            .ok_or("attestation request exceeds the 4 KiB pi server limit")?;
+        write_all_before(&mut stream, &request, deadline)
+            .ok_or("sending the attestation request failed")?;
+        let reply = read_line(&mut stream, ATTEST_LIMIT, deadline)
+            .ok_or("pi server sent no valid attestation reply before the deadline")?;
+        if !self.is_server(&stream) {
+            return Err("the attestation peer is not the installed pi server".into());
+        }
+        classify_from_reply(&reply)
+    }
+
     /// The active session tree of process `pid` started at `start_time`; `None` when the pi
-    /// server is unreachable, unverified, or does not know the process.
+    /// server is unreachable, unverified, archived or deleted the tree, or does not know the
+    /// process.
     #[must_use]
     pub fn attest(&self, pid: u32, start_time: u64) -> Option<PiSession> {
-        let deadline = Instant::now() + ATTEST_TIMEOUT;
-        let mut stream = self.connect(&self.attestation_socket)?;
-        let request = encode_line(&ProcessRequest { pid, start_time }, ATTEST_LIMIT)?;
-        write_all_before(&mut stream, &request, deadline)?;
-        let reply = read_line(&mut stream, ATTEST_LIMIT, deadline)?;
-        self.is_server(&stream).then_some(())?;
-        session_from_reply(&reply)
+        self.classify(pid, start_time).ok().flatten()
     }
 
     /// The authsudo generation of session tree `root_ref` when the pi server attests it
@@ -267,23 +292,45 @@ fn valid_root_ref(root_ref: &str) -> bool {
     })
 }
 
-fn session_from_reply(reply: &[u8]) -> Option<PiSession> {
-    match serde_json::from_slice(reply).ok()? {
+fn classify_from_reply(reply: &[u8]) -> Result<Option<PiSession>, String> {
+    let reply: ProcessReply = serde_json::from_slice(reply)
+        .map_err(|error| format!("invalid pi server attestation reply: {error}"))?;
+    match reply {
+        ProcessReply::Unknown => Ok(None),
         ProcessReply::Known {
             session_id,
             root_ref,
             label,
             state,
             authsudo_generation,
-        } if state == "active" && !session_id.is_empty() && valid_root_ref(&root_ref) => {
-            Some(PiSession {
-                root_ref,
-                label,
-                authsudo_generation: authsudo_generation.as_u64(),
-            })
-        }
-        _ => None,
+        } => classify_known_reply(session_id, root_ref, label, state, authsudo_generation),
     }
+}
+
+fn classify_known_reply(
+    session_id: String,
+    root_ref: String,
+    label: String,
+    state: String,
+    authsudo_generation: serde_json::Value,
+) -> Result<Option<PiSession>, String> {
+    if session_id.is_empty() {
+        return Err("pi server attested a session without a session id".into());
+    }
+    if !valid_root_ref(&root_ref) {
+        return Err("pi server attested a session without a valid root reference".into());
+    }
+    if state != "active" {
+        return Err(format!(
+            "pi server attests the session as {state:?}, not active"
+        ));
+    }
+    Ok(Some(PiSession {
+        root_ref,
+        label,
+        // An invalid generation must not turn a known caller into a non-Pi caller.
+        authsudo_generation: authsudo_generation.as_u64(),
+    }))
 }
 
 fn choice_from_reply(reply: &[u8]) -> Result<Choice, String> {
