@@ -82,6 +82,8 @@ The choice prompt requires a `session-dialog` binary that supports the typed sel
 
 ## Pi session approval for authsudo
 
+On `agent-server`, `deploy.sh` installs only the daemon, its system service, `authsudo`, and the execution-host configuration in `etc/authd/agent-server.toml`. It leaves desktop authentication components and policy files alone.
+
 With `/etc/authd/pi-sessions.toml` (see `etc/authd/pi-sessions.toml.example`), Pi Desktop prompts for authsudo calls that need confirmation from an attested Pi session without a valid grant. The choices are Allow once, Allow for this pi session, and Deny. Callers that Pi does not attest keep the session-lock dialog.
 
 A session grant covers policy-permitted calls in the whole tree. Authd saves the grant for the attested root generation, so it survives restarts in that generation. Archiving the root invalidates saved grants and prevents pending session approvals from granting access after restore. The restored tree needs fresh approval. See [docs/specs/pi-session-authsudo.md](docs/specs/pi-session-authsudo.md).
