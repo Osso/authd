@@ -32,3 +32,4 @@ When a process of a Pi session opens a protected file, the Config Guard question
 - `authd/src/pi_sessions/tests.rs::config_access_for_the_asking_session_covers_no_other_session_and_no_authsudo`
 - `authd/src/pi_sessions/tests.rs::config_access_without_an_answer_is_unavailable_and_unattested_gets_the_lock_dialog`
 - `authd/src/main/tests.rs::only_the_root_config_guard_may_name_the_process_of_a_question`
+- `aso` live check, 2026-12-22: one `Allow for this pi session` answer; a second process and another program of the session read a protected file without a question; the grant file names only that root session.
