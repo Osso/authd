@@ -74,6 +74,7 @@ fn build_request(args: &[String]) -> AuthRequest {
         prompt_title: None,
         prompt_message: None,
         prompt_detail: None,
+        prompt_process: None,
     }
 }
 

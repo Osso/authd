@@ -194,6 +194,25 @@ fn a_menu_grant_offers_only_session_approval_or_denial() {
 }
 
 #[test]
+fn an_access_question_offers_allow_and_deny_and_accepts_nothing_else() {
+    for (choice, expected) in [
+        (ALLOW, Some(true)),
+        (DENY, Some(false)),
+        (ALLOW_ONCE, None),
+        (ALLOW_SESSION, None),
+    ] {
+        let reply = format!("{{\"status\":\"answered\",\"choice\":\"{choice}\"}}\n");
+        let (socket, server) = fake_server(&reply);
+        let answer = trusting(&socket, 30).ask_access(&prompt(), &this_process());
+        assert_eq!(answer.ok(), expected, "{choice}");
+        assert_eq!(
+            server.join().unwrap()["options"],
+            serde_json::json!([ALLOW, DENY])
+        );
+    }
+}
+
+#[test]
 fn approval_failures_are_errors() {
     for reply in [
         "{\"status\":\"timeout\"}\n",

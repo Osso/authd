@@ -58,6 +58,12 @@ pub fn start_time(stat: &str) -> Option<u64> {
     after_name.split_whitespace().nth(19)?.parse().ok()
 }
 
+/// `/proc/<pid>/stat` field 4.
+fn parent_pid(stat: &str) -> Option<u32> {
+    let after_name = &stat[stat.rfind(')')? + 2..];
+    after_name.split_whitespace().nth(1)?.parse().ok()
+}
+
 fn real_uid(status: &str) -> Option<u32> {
     let line = status.lines().find(|line| line.starts_with("Uid:"))?;
     line.split_whitespace().nth(1)?.parse().ok()
@@ -67,6 +73,20 @@ fn real_uid(status: &str) -> Option<u32> {
 pub fn requester(pid: u32) -> Option<(u32, u64)> {
     let identity = ProcessIdentity::read_stable(pid)?;
     Some((identity.uid, identity.start_time))
+}
+
+/// The user a root process works for: the real UID of `pid` or of its nearest non-root
+/// ancestor. It only selects which pi server to ask; that server must attest `pid` itself.
+pub fn invoking_uid(mut pid: u32) -> Option<u32> {
+    while pid > 1 {
+        let dir = PathBuf::from("/proc").join(pid.to_string());
+        let uid = real_uid(&fs::read_to_string(dir.join("status")).ok()?)?;
+        if uid != 0 {
+            return Some(uid);
+        }
+        pid = parent_pid(&fs::read_to_string(dir.join("stat")).ok()?)?;
+    }
+    None
 }
 
 /// Whether the live peer of `stream` is `binary server` running as `uid`.
@@ -121,6 +141,7 @@ mod tests {
     fn stat_and_status_fields_parse_around_spaces_in_the_command_name() {
         let stat = "42 (a b) c) S 1 42 42 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 987654 0";
         assert_eq!(start_time(stat), Some(987_654));
+        assert_eq!(parent_pid(stat), Some(1));
         let status = "Name:\tauthsudo\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n";
         assert_eq!(real_uid(status), Some(1000));
     }
@@ -137,6 +158,14 @@ mod tests {
             strip_deleted_suffix("/usr/bin/pi".into()),
             PathBuf::from("/usr/bin/pi")
         );
+    }
+
+    #[test]
+    fn a_process_of_a_user_works_for_that_user_and_init_for_nobody() {
+        let uid = rustix::process::getuid().as_raw();
+        assert_ne!(uid, 0, "run the tests as a normal user");
+        assert_eq!(invoking_uid(std::process::id()), Some(uid));
+        assert_eq!(invoking_uid(1), None);
     }
 
     #[test]

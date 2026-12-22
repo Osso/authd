@@ -345,8 +345,7 @@ async fn process_request(
 ) -> AuthResponse {
     info!("request_id={} auth target={:?}", trace.id(), request.target);
     if request.confirm_only
-        && is_authsudo(caller)
-        && let Some(response) = pi_session_response(caller, state, trace).await
+        && let Some(response) = pi_response(caller, request, state, trace).await
     {
         return response;
     }
@@ -465,6 +464,51 @@ fn is_trusted_confirm_consumer(caller: &CallerInfo) -> bool {
 
 fn is_authsudo(caller: &CallerInfo) -> bool {
     caller.exe.file_name().and_then(|name| name.to_str()) == Some("authsudo")
+}
+
+/// Config Guard runs as root; only then may it name the process a question is about.
+fn is_config_guard(caller: &CallerInfo) -> bool {
+    caller.uid == 0 && caller.exe.file_name().and_then(|name| name.to_str()) == Some("config-guard")
+}
+
+/// Pi Desktop's answer to an authsudo or Config Guard confirmation; `None` keeps the
+/// session-lock dialog.
+#[cfg(not(coverage))]
+async fn pi_response(
+    caller: &CallerInfo,
+    request: &AuthRequest,
+    state: &AppState,
+    trace: &RequestTrace,
+) -> Option<AuthResponse> {
+    if is_authsudo(caller) {
+        return pi_session_response(caller, state, trace).await;
+    }
+    if is_config_guard(caller) {
+        return pi_access_response(request, state, trace).await;
+    }
+    None
+}
+
+#[cfg(not(coverage))]
+async fn pi_access_response(
+    request: &AuthRequest,
+    state: &AppState,
+    trace: &RequestTrace,
+) -> Option<AuthResponse> {
+    let sessions = Arc::clone(state.pi_sessions.as_ref()?);
+    let process = request.prompt_process?;
+    let title = request.prompt_title.clone()?;
+    let message = request.prompt_message.clone()?;
+    let detail = request.prompt_detail.clone()?;
+    let response = tokio::task::spawn_blocking(move || {
+        sessions.confirm_access(process, &title, &message, &detail)
+    })
+    .await
+    .unwrap_or(Some(AuthResponse::ConfirmationUnavailable));
+    if response.is_some() {
+        trace.log("pi_access_answered");
+    }
+    response
 }
 
 /// Pi Desktop's answer when the authsudo caller runs in an attested Pi session; `None` keeps

@@ -222,6 +222,7 @@ fn request_confirmation(target: &Path, args: &[String]) -> bool {
         prompt_title: None,
         prompt_message: None,
         prompt_detail: None,
+        prompt_process: None,
     };
 
     match IpcClient::call(SOCKET_PATH, &DaemonRequest::Exec(request)) {

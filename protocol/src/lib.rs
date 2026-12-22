@@ -27,6 +27,10 @@ pub struct AuthRequest {
     /// Optional dialog detail text for confirm-only callers.
     #[serde(default)]
     pub prompt_detail: Option<String>,
+    /// PID and start time in clock ticks of the process the confirmation is about, when it is
+    /// not the caller. authd uses it only for Config Guard. Keep this field last on the wire.
+    #[serde(default)]
+    pub prompt_process: Option<(u32, u64)>,
 }
 
 /// Check if user has cached auth (no password needed)
@@ -375,6 +379,7 @@ mod tests {
             prompt_title: None,
             prompt_message: None,
             prompt_detail: None,
+            prompt_process: None,
         });
 
         let encoded = rmp_serde::to_vec(&request).unwrap();
@@ -717,6 +722,7 @@ mod tests {
             prompt_title: None,
             prompt_message: None,
             prompt_detail: None,
+            prompt_process: None,
         };
 
         let encoded = rmp_serde::to_vec(&request).unwrap();
@@ -738,6 +744,7 @@ mod tests {
             prompt_title: Some("Config access request".into()),
             prompt_message: Some("Allow this config access?".into()),
             prompt_detail: Some("/home/osso/.config/example".into()),
+            prompt_process: Some((42, 7)),
         };
 
         let encoded = rmp_serde::to_vec(&request).unwrap();
@@ -746,6 +753,7 @@ mod tests {
         assert_eq!(decoded.prompt_title, request.prompt_title);
         assert_eq!(decoded.prompt_message, request.prompt_message);
         assert_eq!(decoded.prompt_detail, request.prompt_detail);
+        assert_eq!(decoded.prompt_process, request.prompt_process);
     }
 
     #[test]

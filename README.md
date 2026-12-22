@@ -86,6 +86,10 @@ With `/etc/authd/pi-sessions.toml` (see `etc/authd/pi-sessions.toml.example`), P
 
 A session grant covers policy-permitted calls in the whole tree. Authd saves the grant for the attested root generation, so it survives restarts in that generation. Archiving the root invalidates saved grants and prevents pending session approvals from granting access after restore. The restored tree needs fresh approval. See [docs/specs/pi-session-authsudo.md](docs/specs/pi-session-authsudo.md).
 
+## Config Guard approval in Pi
+
+With the same configuration, a Config Guard question about a process in an attested Pi session also appears in Pi Desktop, with the choices Allow and Deny. It does not use or save authsudo grants. See [docs/specs/pi-session-config-access.md](docs/specs/pi-session-config-access.md).
+
 ## Operational behavior
 
 ### Confirmation lifecycle

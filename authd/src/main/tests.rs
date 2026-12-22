@@ -85,6 +85,7 @@ fn request(target: &str) -> AuthRequest {
         prompt_title: None,
         prompt_message: None,
         prompt_detail: None,
+        prompt_process: None,
     }
 }
 
@@ -252,6 +253,13 @@ fn trusted_confirm_consumers_are_named_tools() {
         1000
     )));
     assert!(!is_trusted_confirm_consumer(&caller("/usr/bin/curl", 1000)));
+}
+
+#[test]
+fn only_the_root_config_guard_may_name_the_process_of_a_question() {
+    assert!(is_config_guard(&caller("/opt/bin/config-guard", 0)));
+    assert!(!is_config_guard(&caller("/opt/bin/config-guard", 1000)));
+    assert!(!is_config_guard(&caller("/usr/bin/authsudo", 0)));
 }
 
 #[test]

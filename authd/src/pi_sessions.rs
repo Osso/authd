@@ -2,7 +2,8 @@
 //! process to an active Pi session tree, the question goes to Pi Desktop (Allow once /
 //! Allow for this pi session / Deny) instead of the session-lock dialog. "This pi session"
 //! lets every later authsudo call of that tree run without asking until the tree is archived
-//! or deleted. Enabled by `/etc/authd/pi-sessions.toml`.
+//! or deleted. Config Guard questions about a process in an attested tree go to Pi Desktop
+//! too, without these grants. Enabled by `/etc/authd/pi-sessions.toml`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -173,6 +174,39 @@ impl PiSessions {
         Some(Self::response(answer, || {
             self.save_approval(&server, uid, &session, pid, start_time)
         }))
+    }
+
+    /// The answer to a Config Guard question about `process` (PID, start time), or `None` when
+    /// it is not in an attested Pi session (the caller then shows the session-lock dialog).
+    /// An authsudo grant does not answer it, and the answer saves no grant.
+    pub fn confirm_access(
+        &self,
+        (pid, start_time): (u32, u64),
+        title: &str,
+        message: &str,
+        detail: &str,
+    ) -> Option<AuthResponse> {
+        let server = (self.server)(pi_session::invoking_uid(pid)?);
+        let session = server.attest(pid, start_time)?;
+        let message = format!("Pi session \"{}\": {message}", session.label);
+        let prompt = Prompt {
+            pid,
+            start_time,
+            title,
+            message: &message,
+            detail,
+        };
+        let answer = PidMonitor::open(pid)
+            .ok_or_else(|| "the process exited".to_string())
+            .and_then(|process| server.ask_access(&prompt, &process));
+        Some(match answer {
+            Ok(true) => AuthResponse::Success { pid: 0 },
+            Ok(false) => AuthResponse::ConfirmationDeclined,
+            Err(error) => {
+                tracing::warn!("pi config access approval failed: {error}");
+                AuthResponse::ConfirmationUnavailable
+            }
+        })
     }
 
     fn response(

@@ -14,7 +14,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
-pub use process::{PidMonitor, requester, start_time};
+pub use process::{PidMonitor, invoking_uid, requester, start_time};
 use wire::{connect_abstract, encode_line, read_line, remaining, write_all_before};
 
 const ATTEST_LIMIT: usize = 4096;
@@ -25,6 +25,8 @@ const REPLY_LIMIT: usize = 4096;
 const REPLY_GRACE: Duration = Duration::from_secs(5);
 pub const ALLOW_ONCE: &str = "Allow once";
 pub const ALLOW_SESSION: &str = "Allow for this pi session";
+/// One access whose scope the message states; not an authsudo grant.
+pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
 
 /// An active Pi session tree the pi server attested for a process.
@@ -153,12 +155,41 @@ impl PiServer {
         }
     }
 
+    /// Asks for one access whose scope the prompt states: `true` for Allow, `false` for Deny.
+    ///
+    /// # Errors
+    ///
+    /// Returns why no answer could be obtained.
+    pub fn ask_access(&self, prompt: &Prompt<'_>, requester: &PidMonitor) -> Result<bool, String> {
+        let answer = self.ask_text(prompt, requester, &[ALLOW, DENY])?;
+        match answer.as_str() {
+            ALLOW => Ok(true),
+            DENY => Ok(false),
+            _ => Err(unknown_choice(&answer)),
+        }
+    }
+
     fn ask_with_options(
         &self,
         prompt: &Prompt<'_>,
         requester: &PidMonitor,
         options: &[&str],
     ) -> Result<Choice, String> {
+        let answer = self.ask_text(prompt, requester, options)?;
+        match answer.as_str() {
+            ALLOW_ONCE => Ok(Choice::Once),
+            ALLOW_SESSION => Ok(Choice::Session),
+            DENY => Ok(Choice::Deny),
+            _ => Err(unknown_choice(&answer)),
+        }
+    }
+
+    fn ask_text(
+        &self,
+        prompt: &Prompt<'_>,
+        requester: &PidMonitor,
+        options: &[&str],
+    ) -> Result<String, String> {
         let line = encode_line(&self.wire_request(prompt, options), REQUEST_LIMIT)
             .ok_or("approval request exceeds the 16 KiB pi server limit")?;
         let deadline = Instant::now() + self.approval_timeout + REPLY_GRACE;
@@ -175,7 +206,7 @@ impl PiServer {
         if !self.is_server(&stream) {
             return Err("the approval peer is not the installed pi server".into());
         }
-        choice_from_reply(&reply)
+        answer_from_reply(&reply)
     }
 
     fn wire_request<'a>(&self, prompt: &'a Prompt<'a>, options: &'a [&'a str]) -> WireRequest<'a> {
@@ -286,18 +317,15 @@ fn session_from_reply(reply: &[u8]) -> Option<PiSession> {
     }
 }
 
-fn choice_from_reply(reply: &[u8]) -> Result<Choice, String> {
+fn unknown_choice(choice: &str) -> String {
+    format!("pi server answered with an unknown choice {choice:?}")
+}
+
+fn answer_from_reply(reply: &[u8]) -> Result<String, String> {
     let reply: WireReply = serde_json::from_slice(reply)
         .map_err(|error| format!("invalid pi server approval reply: {error}"))?;
     match reply {
-        WireReply::Answered { choice } => match choice.as_str() {
-            ALLOW_ONCE => Ok(Choice::Once),
-            ALLOW_SESSION => Ok(Choice::Session),
-            DENY => Ok(Choice::Deny),
-            _ => Err(format!(
-                "pi server answered with an unknown choice {choice:?}"
-            )),
-        },
+        WireReply::Answered { choice } => Ok(choice),
         WireReply::Unknown => Err("pi server does not attest the requesting process".into()),
         WireReply::Cancelled => Err("the pi approval was cancelled".into()),
         WireReply::Timeout => Err("the pi approval timed out".into()),
