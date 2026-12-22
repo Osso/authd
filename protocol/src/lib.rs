@@ -95,6 +95,9 @@ pub enum PiGrantAction {
     /// Registered worker PID and process start time in clock ticks.
     Grant(u32, u64),
     Revoke,
+    /// Whether the session tree has a Config Guard grant.
+    ListConfigAccess,
+    RevokeConfigAccess,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

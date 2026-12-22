@@ -80,7 +80,7 @@ impl PiSessions {
         let server = (self.server)(uid);
         anyhow::ensure!(
             server.is_server_process(server_pid),
-            "Only the local Pi server can manage authsudo access"
+            "Only the local Pi server can manage session grants"
         );
         self.manage_for_server(&server, uid, root, action)
     }
@@ -93,11 +93,13 @@ impl PiSessions {
         action: PiGrantAction,
     ) -> anyhow::Result<bool> {
         match action {
-            PiGrantAction::List => {
-                let generation = server
-                    .active_generation(root)
-                    .ok_or_else(|| anyhow::anyhow!("Cannot verify active Pi session"))?;
-                self.grants.contains(uid, root, generation)
+            PiGrantAction::List => Self::has_grant(&self.grants, server, uid, root),
+            PiGrantAction::ListConfigAccess => {
+                Self::has_grant(&self.config_grants, server, uid, root)
+            }
+            PiGrantAction::RevokeConfigAccess => {
+                self.config_grants.revoke(uid, root)?;
+                Ok(false)
             }
             PiGrantAction::Revoke => {
                 self.grants.revoke(uid, root)?;
@@ -108,6 +110,13 @@ impl PiSessions {
                 Ok(true)
             }
         }
+    }
+
+    fn has_grant(grants: &Grants, server: &PiServer, uid: u32, root: &str) -> anyhow::Result<bool> {
+        let generation = server
+            .active_generation(root)
+            .ok_or_else(|| anyhow::anyhow!("Cannot verify active Pi session"))?;
+        grants.contains(uid, root, generation)
     }
 
     fn request_grant(

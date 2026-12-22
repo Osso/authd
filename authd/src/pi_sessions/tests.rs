@@ -334,6 +334,40 @@ fn the_menu_reads_and_revokes_only_the_selected_users_tree() {
 }
 
 #[test]
+fn the_menu_reads_and_revokes_config_access_apart_from_authsudo() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("grants.json");
+    let pi = FakePi::start(
+        Some(("aso/r1", "active")),
+        answered(pi_session::ALLOW_SESSION),
+    );
+    let child = requester();
+    let uid = pi_session::requester(child.id()).unwrap().0;
+    let sessions = pi.sessions(&state);
+    let server = (sessions.server)(uid);
+    let manage = |action| {
+        sessions
+            .manage_for_server(&server, uid, "aso/r1", action)
+            .unwrap()
+    };
+    assert!(is_success(sessions.confirm(child.id(), "authsudo id")));
+    assert!(!manage(PiGrantAction::ListConfigAccess));
+    confirm_access(&sessions, &child);
+    assert!(manage(PiGrantAction::ListConfigAccess));
+
+    assert!(!manage(PiGrantAction::RevokeConfigAccess));
+    assert!(!manage(PiGrantAction::ListConfigAccess));
+    assert!(manage(PiGrantAction::List));
+    // The next protected access asks again.
+    let asked = pi.asked();
+    confirm_access(&sessions, &child);
+    assert_eq!(pi.asked(), asked + 1);
+
+    manage(PiGrantAction::Revoke);
+    assert!(manage(PiGrantAction::ListConfigAccess));
+}
+
+#[test]
 fn the_menu_only_saves_an_explicitly_approved_grant() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("grants.json");
@@ -466,11 +500,13 @@ fn a_peer_other_than_the_pi_server_cannot_manage_access() {
         PiGrantAction::List,
         PiGrantAction::Grant(pid, start),
         PiGrantAction::Revoke,
+        PiGrantAction::ListConfigAccess,
+        PiGrantAction::RevokeConfigAccess,
     ] {
         let error = sessions.manage(uid, pid, "aso/r1", action).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "Only the local Pi server can manage authsudo access"
+            "Only the local Pi server can manage session grants"
         );
     }
     assert_eq!(pi.asked(), 0);
