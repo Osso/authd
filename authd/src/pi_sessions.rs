@@ -3,7 +3,7 @@
 //! Allow for this pi session / Deny) instead of the session-lock dialog. "This pi session"
 //! lets every later authsudo call of that tree run without asking until the tree is archived
 //! or deleted. Config Guard questions about a process in an attested tree go to Pi Desktop
-//! too, without these grants. Enabled by `/etc/authd/pi-sessions.toml`.
+//! too, with separate grants. Enabled by `/etc/authd/pi-sessions.toml`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -19,6 +19,7 @@ use serde::Deserialize;
 
 pub const CONFIG_PATH: &str = "/etc/authd/pi-sessions.toml";
 pub const STATE_PATH: &str = "/var/lib/authd/pi-session-grants.json";
+const CONFIG_ACCESS_STATE: &str = "pi-config-access-grants.json";
 const TITLE: &str = "Authorization Required";
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
@@ -37,6 +38,8 @@ const fn default_timeout_secs() -> u64 {
 
 pub struct PiSessions {
     grants: Grants,
+    /// Sessions whose programs may open every path that Config Guard protects.
+    config_grants: Grants,
     /// The pi server of a UID; tests replace it with a fake.
     server: Box<dyn Fn(u32) -> PiServer + Send + Sync>,
 }
@@ -60,6 +63,7 @@ impl PiSessions {
         }
         let timeout = Duration::from_secs(config.approval_timeout_secs);
         Ok(Some(Self {
+            config_grants: Grants::new(state.with_file_name(CONFIG_ACCESS_STATE)),
             grants: Grants::new(state),
             server: Box::new(move |uid| PiServer::for_user(uid, config.pi_binary.clone(), timeout)),
         }))
@@ -120,11 +124,11 @@ impl PiSessions {
             .filter(|session| session.root_ref == root && session.authsudo_generation.is_some())
             .ok_or_else(|| anyhow::anyhow!("Pi cannot verify the selected session"))?;
         confirm_grant(server, &session, pid, start_time, &worker)?;
-        self.save_approval(server, uid, &session, pid, start_time)
+        Self::save_approval(&self.grants, server, uid, &session, pid, start_time)
     }
 
     fn save_approval(
-        &self,
+        grants: &Grants,
         server: &PiServer,
         uid: u32,
         session: &PiSession,
@@ -143,10 +147,9 @@ impl PiSessions {
             server.active_generation(&session.root_ref) == Some(generation),
             "Pi root is no longer active in the approved generation"
         );
-        self.grants
-            .insert(uid, &session.root_ref, generation, |root| {
-                server.active_generation(root)
-            })
+        grants.insert(uid, &session.root_ref, generation, |root| {
+            server.active_generation(root)
+        })
     }
 
     /// The answer for the authsudo process `pid`, or `None` when it is not in an attested Pi
@@ -172,40 +175,44 @@ impl PiSessions {
         }
         let answer = ask_for_command(&server, &session, pid, start_time, command);
         Some(Self::response(answer, || {
-            self.save_approval(&server, uid, &session, pid, start_time)
+            Self::save_approval(&self.grants, &server, uid, &session, pid, start_time)
         }))
     }
 
     /// The answer to a Config Guard question about `process` (PID, start time), or `None` when
     /// it is not in an attested Pi session (the caller then shows the session-lock dialog).
-    /// An authsudo grant does not answer it, and the answer saves no grant.
+    /// Its session grants are separate from those of authsudo.
     pub fn confirm_access(
         &self,
         (pid, start_time): (u32, u64),
-        title: &str,
-        message: &str,
-        detail: &str,
+        program: &Path,
+        request: &[String],
     ) -> Option<AuthResponse> {
-        let server = (self.server)(pi_session::invoking_uid(pid)?);
+        let uid = pi_session::invoking_uid(pid)?;
+        let server = (self.server)(uid);
         let session = server.attest(pid, start_time)?;
-        let message = format!("Pi session \"{}\": {message}", session.label);
-        let prompt = Prompt {
-            pid,
-            start_time,
-            title,
-            message: &message,
-            detail,
+        let Some(generation) = session.authsudo_generation else {
+            tracing::warn!("missing session generation for {}", session.root_ref);
+            return Some(AuthResponse::ConfirmationUnavailable);
         };
-        let answer = PidMonitor::open(pid)
-            .ok_or_else(|| "the process exited".to_string())
-            .and_then(|process| server.ask_access(&prompt, &process));
-        Some(match answer {
-            Ok(true) => AuthResponse::Success { pid: 0 },
-            Ok(false) => AuthResponse::ConfirmationDeclined,
-            Err(error) => {
-                tracing::warn!("pi config access approval failed: {error}");
-                AuthResponse::ConfirmationUnavailable
-            }
+        let granted = self
+            .config_grants
+            .contains(uid, &session.root_ref, generation)
+            .unwrap_or_else(|error| {
+                tracing::error!("reading the config access grant failed: {error}");
+                false
+            });
+        if granted {
+            return Some(AuthResponse::ProcessAllowed);
+        }
+        let answer = ask_for_access(&server, &session, (pid, start_time), program, request);
+        let response = Self::response(answer, || {
+            Self::save_approval(&self.config_grants, &server, uid, &session, pid, start_time)
+        });
+        Some(match response {
+            AuthResponse::Success { .. } => AuthResponse::ProcessAllowed,
+            AuthResponse::ConfirmationDeclined => AuthResponse::ProcessDenied,
+            other => other,
         })
     }
 
@@ -247,6 +254,32 @@ fn ask_for_command(
             session.label
         ),
         detail: command,
+    };
+    let requester = PidMonitor::open(pid).ok_or_else(|| "the requester exited".to_string())?;
+    server.ask(&prompt, &requester)
+}
+
+fn ask_for_access(
+    server: &PiServer,
+    session: &PiSession,
+    (pid, start_time): (u32, u64),
+    program: &Path,
+    request: &[String],
+) -> Result<Choice, String> {
+    let prompt = Prompt {
+        pid,
+        start_time,
+        title: "Config access request",
+        message: &format!(
+            "Pi session \"{}\" wants to open a protected file",
+            session.label
+        ),
+        detail: &format!(
+            "{} {}\nSession: {}\n\nAllow once: this process may read and write all protected paths.\nAllow for this pi session: so may every program of this session and its sub-agents, until the session is archived or deleted.",
+            program.display(),
+            request.join(" "),
+            session.root_ref
+        ),
     };
     let requester = PidMonitor::open(pid).ok_or_else(|| "the requester exited".to_string())?;
     server.ask(&prompt, &requester)

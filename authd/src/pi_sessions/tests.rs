@@ -76,6 +76,7 @@ impl FakePi {
         let (attest, approve) = (self.attest.clone(), self.approve.clone());
         PiSessions {
             grants: Grants::new(state.to_path_buf()),
+            config_grants: Grants::new(state.with_file_name(CONFIG_ACCESS_STATE)),
             server: Box::new(move |_| {
                 PiServer::unverified(&attest, &approve, Duration::from_secs(5))
             }),
@@ -164,39 +165,56 @@ fn allow_for_this_session_covers_later_calls_of_that_tree_only() {
 
 fn confirm_access(sessions: &PiSessions, child: &Requester) -> Option<AuthResponse> {
     let start_time = pi_session::requester(child.id()).unwrap().1;
-    sessions.confirm_access(
-        (child.id(), start_time),
-        "Config access",
-        "Allow x?",
-        "/etc/x",
-    )
+    let request = ["requests config access".to_string(), "/etc/x".to_string()];
+    sessions.confirm_access((child.id(), start_time), Path::new("/usr/bin/x"), &request)
 }
 
 #[test]
-fn config_access_is_asked_every_time_apart_from_authsudo_grants() {
+fn config_access_allowed_once_or_denied_is_asked_again_even_with_an_authsudo_grant() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("grants.json");
     let child = requester();
-    let granting = FakePi::start(
-        Some(("aso/r1", "active")),
-        answered(pi_session::ALLOW_SESSION),
-    );
+    let root = Some(("aso/r1", "active"));
+    let granting = FakePi::start(root, answered(pi_session::ALLOW_SESSION));
     assert!(is_success(
         granting.sessions(&state).confirm(child.id(), "authsudo id")
     ));
-    let saved = fs::read(&state).unwrap();
 
-    let deny = FakePi::start(Some(("aso/r1", "active")), answered(pi_session::DENY));
-    let response = confirm_access(&deny.sessions(&state), &child);
-    assert!(matches!(response, Some(AuthResponse::ConfirmationDeclined)));
-    assert_eq!(deny.asked(), 1);
-
-    let allow = FakePi::start(Some(("aso/r1", "active")), answered(pi_session::ALLOW));
+    let deny = FakePi::start(root, answered(pi_session::DENY));
+    let once = FakePi::start(root, answered(pi_session::ALLOW_ONCE));
     for _ in 0..2 {
-        assert!(is_success(confirm_access(&allow.sessions(&state), &child)));
+        let denied = confirm_access(&deny.sessions(&state), &child);
+        assert!(matches!(denied, Some(AuthResponse::ProcessDenied)));
+        let allowed = confirm_access(&once.sessions(&state), &child);
+        assert!(matches!(allowed, Some(AuthResponse::ProcessAllowed)));
     }
-    assert_eq!(allow.asked(), 2);
-    assert_eq!(fs::read(&state).unwrap(), saved);
+    assert_eq!((deny.asked(), once.asked()), (2, 2));
+}
+
+#[test]
+fn config_access_for_the_asking_session_covers_no_other_session_and_no_authsudo() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("grants.json");
+    let (child, later) = (requester(), requester());
+    let pi = FakePi::start(
+        Some(("aso/r1", "active")),
+        answered(pi_session::ALLOW_SESSION),
+    );
+    // A new authd instance and another process of the session need no second question.
+    for process in [&child, &later] {
+        let response = confirm_access(&pi.sessions(&state), process);
+        assert!(matches!(response, Some(AuthResponse::ProcessAllowed)));
+    }
+    assert_eq!(pi.asked(), 1);
+
+    let other = FakePi::start(Some(("aso/r2", "active")), answered(pi_session::DENY));
+    let response = confirm_access(&other.sessions(&state), &child);
+    assert!(matches!(response, Some(AuthResponse::ProcessDenied)));
+    assert_eq!(other.asked(), 1);
+
+    let authsudo = FakePi::start(Some(("aso/r1", "active")), answered(pi_session::DENY));
+    let response = authsudo.sessions(&state).confirm(child.id(), "authsudo id");
+    assert!(matches!(response, Some(AuthResponse::ConfirmationDeclined)));
 }
 
 #[test]
@@ -211,7 +229,7 @@ fn config_access_without_an_answer_is_unavailable_and_unattested_gets_the_lock_d
         Some(AuthResponse::ConfirmationUnavailable)
     ));
     for root in [None, Some(("aso/r1", "archived"))] {
-        let pi = FakePi::start(root, answered(pi_session::ALLOW));
+        let pi = FakePi::start(root, answered(pi_session::ALLOW_ONCE));
         assert!(confirm_access(&pi.sessions(&state), &child).is_none());
         assert_eq!(pi.asked(), 0);
     }

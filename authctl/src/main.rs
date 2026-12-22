@@ -91,6 +91,9 @@ fn exit_with_response(response: Result<AuthResponse, String>) -> ! {
         Ok(AuthResponse::Error { message }) => exit_with_error(&format!("error - {}", message)),
         Ok(AuthResponse::ConfirmationDeclined) => exit_with_error("confirmation declined"),
         Ok(AuthResponse::ConfirmationUnavailable) => exit_with_error("confirmation unavailable"),
+        Ok(AuthResponse::ProcessAllowed | AuthResponse::ProcessDenied) => {
+            exit_with_error("unexpected Config Guard answer")
+        }
         Err(error) if error.contains("connect") => exit_with_error("daemon not running"),
         Err(error) => exit_with_error(&error),
     }

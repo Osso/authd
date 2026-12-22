@@ -67,6 +67,11 @@ pub enum AuthResponse {
     ConfirmationDeclined,
     /// Confirmation ended without a user decision, such as timeout or recovery.
     ConfirmationUnavailable,
+    /// Config Guard only: allowed in Pi for the named process. authd keeps any session grant,
+    /// so the caller must not reuse this answer for another process.
+    ProcessAllowed,
+    /// Config Guard only: denied in Pi for the named process.
+    ProcessDenied,
 }
 
 /// Top-level request envelope read by authd. Keeps the legacy exec/confirm

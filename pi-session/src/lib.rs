@@ -25,8 +25,6 @@ const REPLY_LIMIT: usize = 4096;
 const REPLY_GRACE: Duration = Duration::from_secs(5);
 pub const ALLOW_ONCE: &str = "Allow once";
 pub const ALLOW_SESSION: &str = "Allow for this pi session";
-/// One access whose scope the message states; not an authsudo grant.
-pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
 
 /// An active Pi session tree the pi server attested for a process.
@@ -152,20 +150,6 @@ impl PiServer {
             Choice::Session => Ok(()),
             Choice::Deny => Err("authsudo access declined".into()),
             Choice::Once => Err("invalid one-time answer for a session grant".into()),
-        }
-    }
-
-    /// Asks for one access whose scope the prompt states: `true` for Allow, `false` for Deny.
-    ///
-    /// # Errors
-    ///
-    /// Returns why no answer could be obtained.
-    pub fn ask_access(&self, prompt: &Prompt<'_>, requester: &PidMonitor) -> Result<bool, String> {
-        let answer = self.ask_text(prompt, requester, &[ALLOW, DENY])?;
-        match answer.as_str() {
-            ALLOW => Ok(true),
-            DENY => Ok(false),
-            _ => Err(unknown_choice(&answer)),
         }
     }
 

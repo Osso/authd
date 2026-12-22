@@ -497,14 +497,11 @@ async fn pi_access_response(
 ) -> Option<AuthResponse> {
     let sessions = Arc::clone(state.pi_sessions.as_ref()?);
     let process = request.prompt_process?;
-    let title = request.prompt_title.clone()?;
-    let message = request.prompt_message.clone()?;
-    let detail = request.prompt_detail.clone()?;
-    let response = tokio::task::spawn_blocking(move || {
-        sessions.confirm_access(process, &title, &message, &detail)
-    })
-    .await
-    .unwrap_or(Some(AuthResponse::ConfirmationUnavailable));
+    let (program, args) = (request.target.clone(), request.args.clone());
+    let response =
+        tokio::task::spawn_blocking(move || sessions.confirm_access(process, &program, &args))
+            .await
+            .unwrap_or(Some(AuthResponse::ConfirmationUnavailable));
     if response.is_some() {
         trace.log("pi_access_answered");
     }

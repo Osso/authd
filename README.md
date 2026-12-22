@@ -88,7 +88,7 @@ A session grant covers policy-permitted calls in the whole tree. Authd saves the
 
 ## Config Guard approval in Pi
 
-With the same configuration, a Config Guard question about a process in an attested Pi session also appears in Pi Desktop, with the choices Allow and Deny. It does not use or save authsudo grants. See [docs/specs/pi-session-config-access.md](docs/specs/pi-session-config-access.md).
+With the same configuration, a Config Guard question about a process in an attested Pi session also appears in Pi Desktop, with the same three choices as authsudo. Its session grants are separate from authsudo grants. See [docs/specs/pi-session-config-access.md](docs/specs/pi-session-config-access.md).
 
 ## Operational behavior
 
