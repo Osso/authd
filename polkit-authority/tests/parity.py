@@ -13,6 +13,7 @@ import hashlib
 import itertools
 import json
 import os
+import pwd
 import shutil
 import socket
 import subprocess
@@ -37,12 +38,18 @@ RULE_FILES = {
     "systemd-networkd.rules": "682272c73e76",
 }
 RULES_DIR = Path("/usr/share/polkit-1/rules.d")
+ACTIONS_DIR = Path("/usr/share/polkit-1/actions")
 STOCK = "/usr/lib/polkit-1/polkitd"
 CGROUPS = Path("/sys/fs/cgroup")
 NAME = "org.freedesktop.PolicyKit1"
 AUTHORITY = "/org/freedesktop/PolicyKit1/Authority"
 SIDES = ("stock", "authd")
 OSSO, REMOTE, FWUPD, POLKITD = 1000, 900, 964, 102
+# The users that own actions, and one action of each.
+OWNERS = {
+    "systemd-resolve": "org.freedesktop.resolve1.register-service",
+    "pcscd": "org.debian.pcsc-lite.access_card",
+}
 
 Place = collections.namedtuple("Place", "name uid cgroup groups", defaults=[True])
 SESSION_4 = "user.slice/user-1000.slice/session-4.scope"
@@ -82,6 +89,7 @@ PLACES = [
     Place("polkitd service", POLKITD, "system.slice/other.service"),
     Place("root service", 0, "system.slice/root.service"),
     Place("root in session", 0, SESSION_4),
+    *(Place(f"owner {user}", pwd.getpwnam(user).pw_uid, "system.slice/o.service") for user in OWNERS),
 ]
 
 
@@ -121,6 +129,9 @@ def prepare_filesystem():
     for target in ("/run", "/etc/polkit-1"):
         subprocess.run(["mount", "-t", "tmpfs", "tmpfs", target], check=True)
     os.chmod("/run", 0o755)
+    # A copy, so that the test can change a file.
+    shutil.copytree(ACTIONS_DIR, "/run/actions")
+    subprocess.run(["mount", "--bind", "/run/actions", ACTIONS_DIR], check=True)
     Path("/etc/polkit-1/rules.d").mkdir()
     Path("/run/bus.conf").write_text(BUS_CONFIG)
     subprocess.run(["mount", "-t", "cgroup2", "cgroup2", CGROUPS], check=True)
@@ -242,7 +253,15 @@ def check(connection, subject, action, flags=0, details=None, descriptors=None, 
         )
         return list(reply.unpack()[0])
     except GLib.Error as error:
-        return Gio.DBusError.get_remote_error(error)
+        return remote_error(error)
+
+
+def remote_error(error):
+    """The D-Bus error name. A local error, such as a timeout, is not a reply."""
+    name = Gio.DBusError.get_remote_error(error)
+    if name is None or name.startswith("org.freedesktop.DBus.Error.NoReply"):
+        raise error
+    return name
 
 
 def run_client():
@@ -323,7 +342,9 @@ def compare_callers(report, clients, actions):
     for caller, other in itertools.product(clients, clients):
         for action, details in itertools.product(actions, ({}, {"polkit.message": "x"})):
             answers = [caller.ask(side, other, action, details) for side in SIDES]
-            case = ("caller trust", caller.place.name, other.place.name, action, bool(details))
+            owner = OWNERS.get(caller.place.name.removeprefix("owner ")) == action
+            group = "caller trust, owner" if owner else "caller trust"
+            case = (group, caller.place.name, other.place.name, action, bool(details))
             report.compare(case, *answers)
 
 
@@ -412,14 +433,14 @@ def call(connection, method, signature, arguments):
             GLib.Variant(signature, arguments), None, 0, -1, None,
         )
     except GLib.Error as error:
-        return Gio.DBusError.get_remote_error(error)
+        return remote_error(error)
     return None
 
 
 class PendingCheck(threading.Thread):
     def __init__(self, *arguments, **options):
         super().__init__(daemon=True)
-        self.arguments, self.options, self.reply = arguments, options, "no reply"
+        self.arguments, self.options, self.reply = arguments, options, None
         self.start()
 
     def run(self):
@@ -427,6 +448,7 @@ class PendingCheck(threading.Thread):
 
     def result(self):
         self.join(10)
+        assert self.reply is not None, "no reply"
         return self.reply
 
 
@@ -519,6 +541,59 @@ def compare_pkcheck(report, dialogs):
         report.compare((f"pkcheck {options} {answer}",), *(f"exit.{code}" for code in codes))
 
 
+def compare_change_signals(report, connections):
+    """Both sides announce the same kinds of change, and use a changed file."""
+    signals = {side: set() for side in SIDES}
+    for side, connection in connections.items():
+        def received(*arguments, side=side):
+            signals[side].add(arguments[5].unpack())
+
+        connection.signal_subscribe(
+            None, NAME + ".Authority", "Changed", AUTHORITY, None,
+            Gio.DBusSignalFlags.NONE, received,
+        )
+    policy = ACTIONS_DIR / "org.freedesktop.login1.policy"
+    state = Path("/run/systemd/sessions/4")
+
+    def change_file():
+        text = policy.read_text()
+        with policy.open("r+") as file:
+            file.write(text.replace("<allow_any>auth_admin_keep<", "<allow_any>no<"))
+            file.truncate()
+
+    def end_session():
+        state.rename("/run/systemd/4")
+        state.unlink(missing_ok=True)
+
+    def change_session():
+        Path("/run/systemd/4").rename(state)
+
+    changes = {"add": lambda: shutil.copy(policy, ACTIONS_DIR / "copy.policy"),
+               "edit in place": change_file, "remove": (ACTIONS_DIR / "copy.policy").unlink,
+               "session renamed": change_session}
+    end_session()
+    time.sleep(1)
+    subject, _ = Client(PLACES[5]).subject("name", "stock")
+    for name, change in changes.items():
+        for received in signals.values():
+            received.clear()
+        change()
+        # GLib waits up to 2 seconds for the last write.
+        wait_until(lambda: all(signals.values()), f"Changed after {name}: {signals}")
+        report.compare((f"signal: {name}",), *map(sorted_signals, signals.values()))
+    client = Client(PLACES[5])
+    answers = []
+    for side in SIDES:
+        subject, _ = client.subject("name", side)
+        answers.append(check(connections[side], subject, "org.freedesktop.login1.power-off"))
+    report.compare(("changed file: answer",), *answers)
+    assert describe(answers[1]) == "refused", answers
+
+
+def sorted_signals(received):
+    return [False, False, {"Changed": str(sorted(received))}]
+
+
 def check_without_authd(connection, dialogs):
     """A question that authd does not answer is refused."""
     dialogs.server.close()
@@ -543,6 +618,7 @@ def run_inside(binary, dialogs_only):
     dialogs = Dialogs(connections["stock"])
     compare_dialogs(report, connections, dialogs)
     compare_pkcheck(report, dialogs)
+    compare_change_signals(report, connections)
     check_without_authd(connections["authd"], dialogs)
     print(f"actions={len(actions)} places={len(PLACES)}")
     return report.finish()
@@ -554,9 +630,11 @@ def compare_actions(report, connections, clients, actions):
     compare_defaults(report, connections, in_osso_session, actions + ["test.unknown"], "online")
     set_osso_state("active")
     compare_defaults(report, connections, clients, actions + ["test.unknown"], "active")
-    owned = [action for action in actions if "color-manager" in action or "packagekit" in action]
     sample = ["org.freedesktop.login1.power-off", "org.freedesktop.systemd1.manage-units"]
-    compare_callers(report, clients, sample + owned[:3] + ["test.unknown"])
+    assert set(OWNERS.values()) <= set(actions)
+    compare_callers(report, clients, [*sample, *OWNERS.values(), "test.unknown"])
+    assert not report.answers["caller trust, owner", "NotAuthorized"]
+    assert report.answers["caller trust, owner", "challenge"]
 
 
 def main():
