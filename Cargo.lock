@@ -198,6 +198,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "authd-polkitd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "authd-policy",
+ "authd-protocol",
+ "peercred-ipc",
+ "roxmltree",
+ "rustix 1.1.3",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
 name = "authd-protocol"
 version = "0.1.0"
 dependencies = [

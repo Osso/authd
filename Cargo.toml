@@ -8,6 +8,7 @@ members = [
     "pi-session",
     "policy",
     "polkit-agent",
+    "polkit-authority",
     "protocol",
 ]
 

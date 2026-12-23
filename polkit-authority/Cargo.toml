@@ -1,0 +1,25 @@
+[package]
+name = "authd-polkitd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "polkit authority backed by authd confirmation dialogs"
+
+[dependencies]
+authd-policy.workspace = true
+authd-protocol.workspace = true
+peercred-ipc.workspace = true
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio.workspace = true
+anyhow = "1"
+roxmltree = "0.20"
+rustix = { version = "1.1", features = ["param", "process"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)'] }

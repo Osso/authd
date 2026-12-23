@@ -247,7 +247,7 @@ pub async fn show_target_session_dialog(
 
 /// Show a confirmation dialog for a polkit authentication request.
 pub async fn show_polkit_dialog(
-    caller: &CallerInfo,
+    (uid, gid): (u32, u32),
     message: &str,
     action_id: &str,
     env: &HashMap<String, String>,
@@ -257,12 +257,12 @@ pub async fn show_polkit_dialog(
         return DialogResult::Error;
     }
 
-    show_polkit_dialog_with_session_env(caller, message, action_id, env, trace).await
+    show_polkit_dialog_with_session_env((uid, gid), message, action_id, env, trace).await
 }
 
 #[cfg(not(coverage))]
 async fn show_polkit_dialog_with_session_env(
-    caller: &CallerInfo,
+    (uid, gid): (u32, u32),
     message: &str,
     action_id: &str,
     env: &HashMap<String, String>,
@@ -274,12 +274,12 @@ async fn show_polkit_dialog_with_session_env(
         detail: action_id.to_string(),
     });
 
-    show_dialog_process(caller.uid, caller.gid, config, env, trace).await
+    show_dialog_process(uid, gid, config, env, trace).await
 }
 
 #[cfg(coverage)]
 async fn show_polkit_dialog_with_session_env(
-    _caller: &CallerInfo,
+    _user: (u32, u32),
     message: &str,
     action_id: &str,
     _env: &HashMap<String, String>,

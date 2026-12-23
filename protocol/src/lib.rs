@@ -87,6 +87,8 @@ pub enum DaemonRequest {
     ConfirmSession(ConfirmSessionRequest),
     /// Local Pi server only. The root is resolved by the server, not supplied by the UI.
     PiGrant(String, PiGrantAction),
+    /// `authd-polkitd` only: confirm a polkit action in the user's session.
+    PolkitConfirm(PolkitQuestion),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -242,6 +244,28 @@ pub struct PolkitRequest {
     pub uid: u32,
     /// Wayland environment of the agent's session, for the dialog.
     pub env: HashMap<String, String>,
+}
+
+/// A polkit action that the user of a graphical session must confirm.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolkitQuestion {
+    /// User who owns the session and answers the dialog.
+    pub uid: u32,
+    /// logind session that shows the dialog.
+    pub session_id: String,
+    pub action_id: String,
+    /// Untrusted text for the dialog.
+    pub message: String,
+}
+
+/// Answer to the `PolkitQuestion` that was sent on the same connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PolkitAnswer {
+    Confirmed,
+    /// The user refused.
+    Declined,
+    /// There was no user decision: timeout, error or refused request.
+    Unavailable,
 }
 
 /// Result of a polkit confirm request.

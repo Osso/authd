@@ -327,7 +327,7 @@ async fn polkit_dialog_returns_error_without_session_env() {
     };
     let trace = RequestTrace::new();
     let result = show_polkit_dialog(
-        &caller,
+        (caller.uid, caller.gid),
         "Authentication is required.",
         "org.freedesktop.systemd1.manage-units",
         &HashMap::new(),

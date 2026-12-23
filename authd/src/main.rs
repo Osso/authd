@@ -1,5 +1,6 @@
 mod dialog;
 mod pi_sessions;
+mod polkit;
 mod session;
 
 use authd_policy::{PolicyDecision, PolicyEngine};
@@ -169,6 +170,10 @@ async fn handle_connection(conn: Connection, caller: CallerInfo, state: Arc<AppS
             let response = pi_grant_response(&caller, root, action, &state);
             complete_response(reader, writer, response, &trace).await;
         }
+        DaemonRequest::PolkitConfirm(question) => {
+            let response = polkit::confirm(&caller, &question, &trace);
+            complete_response(reader, writer, response, &trace).await;
+        }
     }
 }
 
@@ -289,7 +294,7 @@ async fn handle_polkit(
     );
 
     match show_polkit_dialog(
-        caller,
+        (caller.uid, caller.gid),
         &request.message,
         &request.action_id,
         &request.env,
