@@ -146,6 +146,10 @@ def write_configuration():
     session = "session required pam_systemd.so\n"
     for name in ("test", "systemd-user"):
         (etc / "pam.d" / name).write_text(permit + session)
+    policies = etc / "authd/policies.d"
+    policies.mkdir(parents=True)
+    policy = '[[rules]]\ntarget = "/usr/bin/id"\nallow_groups = ["wheel"]\nauth = "confirm"\n'
+    (policies / "test.toml").write_text(policy)
     units = etc / "systemd/system"
     units.mkdir(parents=True)
     for name, text in UNITS.items():
@@ -236,6 +240,17 @@ def resident_kb(pid):
     return int(status.split("VmRSS:")[1].split()[0])
 
 
+def print_memory():
+    argv = ["systemctl", "--user", "show", "-P", "MainPID", "authd-polkit-agent.service"]
+    agent = int(ask_shell("session", *argv)[1])
+    for name, pid in (
+        (os.path.basename(polkit_program()), main_pid("polkit.service")),
+        ("authd", main_pid("authd.service")),
+        ("authd-polkit-agent", agent),
+    ):
+        print(f"rss {name}: {resident_kb(pid) if pid else 0} kB")
+
+
 def start_sessions():
     Path("/run/test").mkdir()
     os.chmod("/run/test", 0o777)
@@ -302,6 +317,15 @@ def test_failures():
     expect("authd started again", "session", restart, "confirm", True, 1)
 
 
+def test_authsudo():
+    """authsudo does not need polkit."""
+    root("systemctl", "stop", "polkit.service")
+    argv = ["authsudo", "/usr/bin/id", "-u"]
+    expect("without polkit", "session", argv, "decline", False, 1)
+    expect("without polkit", "session", argv, "confirm", True, 1)
+    root("systemctl", "start", "polkit.service")
+
+
 ROGUE = """
 import socket, sys
 s = socket.socket(socket.AF_UNIX); s.connect("/run/authd.sock")
@@ -321,6 +345,8 @@ def test_rogue_question(session_id):
         reply = root(*argv)
         assert "Unavailable" in reply, reply
     assert Path("/run/test/dialogs").read_text() == ""
+    log = root("journalctl", "-u", "authd.service", "--no-pager")
+    assert log.count("polkit question refused: uid=") == 3, log[-3000:]
     print("ok  a question from another process is refused")
 
 
@@ -366,15 +392,16 @@ def test():
     root("systemctl", "restart", "polkit.service")
     assert_stock()
     expect_clients("stock")
-    print(f"rss polkitd {resident_kb(main_pid('polkit.service'))} kB")
+    print_memory()
 
     root(SWITCH, "trial", "osso")
     assert_authd()
     expect_clients("authd")
     test_real_clients()
     test_failures()
+    test_authsudo()
     test_rogue_question("c1")
-    print(f"rss authd-polkitd {resident_kb(main_pid('polkit.service'))} kB")
+    print_memory()
     root(SWITCH, "rollback", "osso")
     assert_stock()
     expect_clients("rolled back")
