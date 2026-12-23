@@ -1,0 +1,74 @@
+#!/bin/sh
+# Select the program that polkit.service runs. Run as root.
+#
+#   polkit-switch trial USER     authd-polkitd, with a rollback after 10 minutes or at boot
+#   polkit-switch keep USER      make the trial permanent
+#   polkit-switch rollback USER  stock polkitd and the authd-polkit-agent of USER
+set -eu
+
+drop_in=/usr/lib/authd/polkit-authd.conf
+trial=/run/systemd/system/polkit.service.d/authd.conf
+permanent=/etc/systemd/system/polkit.service.d/authd.conf
+timer=authd-polkit-rollback
+
+user_systemctl() {
+	setpriv --reuid="$user" --regid="$(id -g "$user")" --init-groups \
+		env XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" systemctl --user "$@"
+}
+
+restart_polkit() {
+	systemctl daemon-reload
+	systemctl reset-failed polkit.service 2>/dev/null || true
+	systemctl restart polkit.service
+}
+
+backend_is() {
+	busctl get-property org.freedesktop.PolicyKit1 /org/freedesktop/PolicyKit1/Authority \
+		org.freedesktop.PolicyKit1.Authority BackendName | grep -qx "s \"$1\""
+}
+
+rollback() {
+	rm -f "$trial" "$permanent"
+	restart_polkit
+	systemctl stop "$timer.timer" 2>/dev/null || true
+	user_systemctl enable authd-polkit-agent.service || true
+	# Without a session, the agent starts at the next login.
+	user_systemctl start authd-polkit-agent.service || true
+	backend_is js
+	echo 'polkit.service runs the stock polkitd'
+}
+
+start_trial() {
+	systemctl stop "$timer.timer" 2>/dev/null || true
+	systemd-run --quiet --collect --unit="$timer" --on-active=10min "$0" rollback "$user"
+	user_systemctl stop authd-polkit-agent.service || true
+	install -Dm644 "$drop_in" "$trial"
+	if restart_polkit && backend_is authd; then
+		echo "authd-polkitd runs. Rollback in 10 minutes without: $0 keep $user"
+	else
+		echo 'authd-polkitd did not start' >&2
+		rollback
+		exit 1
+	fi
+}
+
+keep() {
+	backend_is authd
+	install -Dm644 "$drop_in" "$permanent"
+	rm -f "$trial"
+	systemctl daemon-reload
+	systemctl stop "$timer.timer"
+	user_systemctl disable authd-polkit-agent.service
+	echo 'authd-polkitd is permanent'
+}
+
+user=${2:?usage: polkit-switch trial|keep|rollback USER}
+case $1 in
+trial) start_trial ;;
+keep) keep ;;
+rollback) rollback ;;
+*)
+	echo 'usage: polkit-switch trial|keep|rollback USER' >&2
+	exit 2
+	;;
+esac

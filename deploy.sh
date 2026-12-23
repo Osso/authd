@@ -1,24 +1,36 @@
 #!/usr/bin/env bash
-# Build authd and install binaries, service, and pacman hook, then restart the daemon
+# Build authd, install it and restart the daemon. With DESTDIR, only install below that directory.
+# To change the polkit authority, use /usr/lib/authd/polkit-switch.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 cargo build --release --locked
 
+if [[ -n ${DESTDIR:-} ]]; then
+	./install-files.sh "$DESTDIR"
+	exit
+fi
+
+# A new authd that does not start is replaced by the previous one, so authsudo stays available.
 authsudo sh -c '
     set -e
-    install -m755 target/release/authd /usr/bin/authd
-    install -m755 target/release/authctl /usr/bin/authctl
-    install -m755 target/release/authd-polkit-agent /usr/bin/authd-polkit-agent
-    install -m755 target/release/pkexec /usr/bin/authd-pkexec
-    install -m4755 -o root -g root target/release/authsudo /usr/bin/authsudo
+    install -Dm755 /usr/bin/authd /usr/lib/authd/authd.previous
+    ./install-files.sh
     ln -sf /usr/bin/authd-pkexec /usr/bin/pkexec
-    install -m644 authd.service /usr/lib/systemd/system/authd.service
-    install -m644 authd-polkit-agent.service /usr/lib/systemd/user/authd-polkit-agent.service
-    install -m644 authd-pkexec.hook /usr/share/libalpm/hooks/authd-pkexec.hook
-    install -dm755 /etc/authd/policies.d
     systemctl daemon-reload
+    rm -f /run/authd.sock
     systemctl restart authd
+    sleep 2
+    if ! systemctl is-active --quiet authd || ! [ -S /run/authd.sock ]; then
+        install -m755 /usr/lib/authd/authd.previous /usr/bin/authd
+        systemctl restart authd
+        echo "the new authd did not start; the previous one runs again" >&2
+        exit 1
+    fi
+    # authd refuses questions from a replaced binary.
+    if systemctl cat polkit.service | grep -q authd-polkitd; then
+        systemctl restart polkit.service
+    fi
 '
 
 user_runtime_dir="/run/user/$(id -u)"

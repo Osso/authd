@@ -13,6 +13,13 @@ post_upgrade() {
     ln -sf /usr/bin/authd-pkexec /usr/bin/pkexec
 }
 
+pre_remove() {
+    # polkit.service must not refer to the removed authd-polkitd.
+    rm -f /etc/systemd/system/polkit.service.d/authd.conf /run/systemd/system/polkit.service.d/authd.conf
+    systemctl daemon-reload
+    systemctl try-restart polkit.service
+}
+
 post_remove() {
     # Restore original pkexec if polkit is installed
     if pacman -Q polkit &>/dev/null; then
