@@ -1,4 +1,6 @@
 mod dialog;
+#[cfg(not(coverage))]
+mod display;
 mod pi_sessions;
 mod polkit;
 mod session;

@@ -262,16 +262,6 @@ async fn typed_selection_results_survive_supervision_and_map_to_protocol() {
 }
 
 #[test]
-fn recovery_requires_a_nonempty_session_id() {
-    let env = HashMap::from([("XDG_SESSION_ID".to_string(), "3".to_string())]);
-    assert_eq!(session_id(&env).unwrap(), "3");
-
-    assert!(session_id(&HashMap::new()).is_err());
-    let empty = HashMap::from([("XDG_SESSION_ID".to_string(), String::new())]);
-    assert!(session_id(&empty).is_err());
-}
-
-#[test]
 fn dialog_config_uses_fifteen_second_soft_timeout() {
     let config = dialog_config(DialogKind::Generic {
         title: "Title".to_string(),

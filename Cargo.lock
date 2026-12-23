@@ -2491,7 +2491,7 @@ dependencies = [
 [[package]]
 name = "session-dialog"
 version = "0.1.0"
-source = "git+https://github.com/Osso/session-dialog?rev=1f42df28742453a9ae4c58b71dff598de6545d75#1f42df28742453a9ae4c58b71dff598de6545d75"
+source = "git+https://github.com/Osso/session-dialog?rev=bc8787be43713a0075f1cc2f5c0a4818056c7805#bc8787be43713a0075f1cc2f5c0a4818056c7805"
 dependencies = [
  "iced",
  "iced_sessionlock",

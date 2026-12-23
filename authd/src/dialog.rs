@@ -4,6 +4,8 @@
 
 use crate::RequestTrace;
 #[cfg(not(coverage))]
+use crate::display;
+#[cfg(not(coverage))]
 use authd_protocol::ConfirmSessionChoices;
 use authd_protocol::ConfirmSessionRequest;
 use peercred_ipc::CallerInfo;
@@ -16,6 +18,8 @@ use session_dialog::{DialogConfig, DialogKind};
 use std::collections::HashMap;
 #[cfg(not(coverage))]
 use std::future::Future;
+#[cfg(not(coverage))]
+use std::os::fd::OwnedFd;
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
@@ -106,7 +110,7 @@ struct LogindSession {
 
 /// Show a confirmation dialog using session-dialog
 ///
-/// Spawns the dialog with the caller's identity and Wayland environment.
+/// Spawns the dialog with the caller's identity, on the screen session of that user only.
 /// The dialog locks the session and shows a confirmation prompt.
 pub async fn show_confirmation_dialog(
     caller: &CallerInfo,
@@ -192,8 +196,8 @@ pub async fn show_target_session_dialog(
     }
     if let Some(choices) = &request.choices {
         let config = selection_config(request, choices);
-        return spawn_and_supervise_dialog(uid, gid, env, trace, DialogResult::Error, || {
-            spawn_selection_dialog(&config, uid, gid, env, Some(trace.id()))
+        return spawn_and_supervise_dialog(uid, gid, env, trace, DialogResult::Error, |display| {
+            spawn_selection_dialog(&config, uid, gid, env, Some(display), Some(trace.id()))
         })
         .await;
     }
@@ -301,8 +305,8 @@ async fn show_dialog_process(
     env: &HashMap<String, String>,
     trace: &RequestTrace,
 ) -> DialogResult {
-    spawn_and_supervise_dialog(uid, gid, env, trace, DialogResult::Unavailable, || {
-        spawn_dialog(&config, uid, gid, env, Some(trace.id()))
+    spawn_and_supervise_dialog(uid, gid, env, trace, DialogResult::Unavailable, |display| {
+        spawn_dialog(&config, uid, gid, env, Some(display), Some(trace.id()))
     })
     .await
 }
@@ -314,12 +318,20 @@ async fn spawn_and_supervise_dialog<H: DialogHandle>(
     env: &HashMap<String, String>,
     trace: &RequestTrace,
     abnormal_exit_result: DialogResult,
-    spawn: impl FnOnce() -> std::io::Result<H>,
+    spawn: impl FnOnce(OwnedFd) -> std::io::Result<H>,
 ) -> DialogResult {
     let _dialog_slot = DIALOG_SERIALIZER.lock().await;
     trace.log("dialog_slot_acquired");
+    let display = match display::connect(uid, env).await {
+        Ok(display) => display,
+        Err(error) => {
+            error!("request_id={} no dialog: {error}", trace.id());
+            return DialogResult::Error;
+        }
+    };
+    let session_id = display.session_id;
     trace.log("dialog_spawn_requested");
-    let mut dialog = match spawn() {
+    let mut dialog = match spawn(display.socket) {
         Ok(dialog) => dialog,
         Err(error) => {
             error!("request_id={} dialog spawn failed: {error}", trace.id());
@@ -333,7 +345,7 @@ async fn spawn_and_supervise_dialog<H: DialogHandle>(
         DIALOG_HARD_TIMEOUT,
         trace,
         abnormal_exit_result,
-        || recover_session_lock(uid, gid, env, trace),
+        || recover_session_lock(uid, gid, env, &session_id, trace),
     )
     .await
 }
@@ -427,9 +439,10 @@ async fn recover_session_lock(
     uid: u32,
     gid: u32,
     env: &HashMap<String, String>,
+    session_id: &str,
     trace: &RequestTrace,
 ) -> bool {
-    match try_recover_session_lock(uid, gid, env, trace).await {
+    match try_recover_session_lock(uid, gid, env, session_id, trace).await {
         Ok(()) => true,
         Err(error) => {
             error!("request_id={} session recovery failed: {error}", trace.id());
@@ -443,22 +456,23 @@ async fn try_recover_session_lock(
     uid: u32,
     gid: u32,
     env: &HashMap<String, String>,
+    session_id: &str,
     trace: &RequestTrace,
 ) -> Result<(), String> {
-    let session = open_logind_session(env).await?;
+    let session = open_logind_session(session_id).await?;
     if !session_locked(&session.connection, &session.path).await? {
         trace.log("dialog_recovery_not_needed");
         return Ok(());
     }
 
-    let mut recovery = spawn_recovery_dialog(uid, gid, env, trace)?;
+    let display = display::connect(uid, env).await?;
+    let mut recovery = spawn_recovery_dialog(uid, gid, env, display.socket, trace)?;
     wait_for_recovery_dialog(&mut recovery, trace).await?;
     wait_for_session_unlocked(&session.connection, &session.path, trace).await
 }
 
 #[cfg(not(coverage))]
-async fn open_logind_session(env: &HashMap<String, String>) -> Result<LogindSession, String> {
-    let session_id = session_id(env)?;
+async fn open_logind_session(session_id: &str) -> Result<LogindSession, String> {
     let connection = zbus::Connection::system()
         .await
         .map_err(|error| format!("logind connection failed: {error}"))?;
@@ -474,11 +488,19 @@ fn spawn_recovery_dialog(
     uid: u32,
     gid: u32,
     env: &HashMap<String, String>,
+    display: OwnedFd,
     trace: &RequestTrace,
 ) -> Result<DialogProcess, String> {
     trace.log("dialog_recovery_spawn_requested");
-    let recovery = spawn_dialog(&recovery_dialog_config(), uid, gid, env, Some(trace.id()))
-        .map_err(|error| format!("recovery dialog spawn failed: {error}"))?;
+    let recovery = spawn_dialog(
+        &recovery_dialog_config(),
+        uid,
+        gid,
+        env,
+        Some(display),
+        Some(trace.id()),
+    )
+    .map_err(|error| format!("recovery dialog spawn failed: {error}"))?;
     trace.log("dialog_recovery_spawned");
     Ok(recovery)
 }
@@ -510,13 +532,6 @@ async fn wait_for_recovery_dialog(
             Err(error) => return Err(format!("recovery dialog poll failed: {error}")),
         }
     }
-}
-
-fn session_id(env: &HashMap<String, String>) -> Result<&str, String> {
-    env.get("XDG_SESSION_ID")
-        .map(String::as_str)
-        .filter(|session_id| !session_id.is_empty())
-        .ok_or_else(|| "XDG_SESSION_ID is missing".to_string())
 }
 
 #[cfg(not(coverage))]
