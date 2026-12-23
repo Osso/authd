@@ -199,6 +199,7 @@ def run_shell(path):
         display = socket.socket(socket.AF_UNIX)
         display.bind(os.environ["XDG_RUNTIME_DIR"] + "/wayland-1")
         display.listen()
+        threading.Thread(target=accept_all, args=[display], daemon=True).start()
         control_session("TakeControl", False)
         os.environ["WAYLAND_DISPLAY"] = "wayland-1"
         variables = ["WAYLAND_DISPLAY", "XDG_SESSION_ID"]
@@ -208,12 +209,19 @@ def run_shell(path):
         threading.Thread(target=answer_shell, args=[connection], daemon=True).start()
 
 
+def accept_all(display):
+    while True:
+        display.accept()[0].close()
+
+
 def control_session(method, *arguments):
     """Call logind as a compositor does. The connection of this process stays open."""
     from gi.repository import Gio, GLib
 
+    global SYSTEM_BUS
+    SYSTEM_BUS = Gio.bus_get_sync(Gio.BusType.SYSTEM)
     values = GLib.Variant("(b)", arguments) if arguments else None
-    Gio.bus_get_sync(Gio.BusType.SYSTEM).call_sync(
+    SYSTEM_BUS.call_sync(
         "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
         "org.freedesktop.login1.Session", method, values, None, 0, -1, None,
     )
