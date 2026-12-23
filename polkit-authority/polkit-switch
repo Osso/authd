@@ -10,6 +10,7 @@
 # has a condition on the two drop-in files, so it does not start next to authd-polkitd.
 set -eu
 
+self=/usr/lib/authd/polkit-switch
 drop_in=/usr/lib/authd/polkit-authd.conf
 trial=/run/systemd/system/polkit.service.d/authd.conf
 permanent=/etc/systemd/system/polkit.service.d/authd.conf
@@ -61,19 +62,19 @@ timer_runs() {
 }
 
 stop_timer() {
-	if timer_runs; then systemctl stop "$timer.timer"; fi
+	systemctl stop "$timer.timer" 2>/dev/null || ! timer_runs
 }
 
 # The timer repeats until a rollback stops it.
 start_timer() {
 	stop_timer &&
 		systemd-run --quiet --collect --unit="$timer" --on-active="$delay" \
-			--on-unit-active="$delay" "$(realpath "$0")" rollback "$user"
+			--on-unit-active="$delay" --timer-property=AccuracySec=1s "$self" rollback "$user"
 }
 
 start_trial() {
 	if start_timer && to_authd; then
-		echo "authd-polkitd runs. Rollback after $delay without: $0 keep $user"
+		echo "authd-polkitd runs. Rollback after $delay without: $self keep $user"
 	else
 		rollback
 		fail 'the trial did not start'
