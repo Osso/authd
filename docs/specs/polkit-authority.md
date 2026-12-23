@@ -1,0 +1,141 @@
+# polkit authority
+
+`authd-polkitd` replaces the stock `polkitd` and the per-user `authd-polkit-agent` on aso. It owns `org.freedesktop.PolicyKit1` on the system bus, decides from the installed `.policy` files, and asks authd for the confirmation dialog. It is a separate process of this project and does not run as root. The spec was prepared on 2026-12-23. The stock service stays live until the user approves the switch.
+
+Evidence: polkit 128-1, systemd 262.2-1, dbus-broker 37-3, all on aso. "Stock" means the polkit 128 source and that installed version.
+
+## Evidence
+
+### Callers
+
+`S` = subject `system-bus-name`. `P` = subject `unix-process`. Flag 1 = allow user interaction, flag 2 = always check.
+
+| Item | State on aso | Evidence | Request | Decision |
+|---|---|---|---|---|
+| systemd daemons (`logind`, `machined`, `hostnamed`, `timedated`, `localed`, PID 1, others) | live | `src/shared/bus-polkit.c` | D-Bus: S. Varlink: P with `pidfd` and `uid`. Flags 0 or 1, some details | keep |
+| `logind` power actions with inhibitors | live | `login/logind-shutdown.c:165` | S, flag 2, also for root | keep flag 2 |
+| `logind-rs` | prepared | `src/polkit.rs` | S, no details, flags 0 or 1 | keep |
+| NetworkManager | live | strings of the binary | `CheckAuthorization`, `CancelCheckAuthorization`, reads `Changed` | keep |
+| `networkmanager-rs` | prepared | `src/polkit.rs` | S, no details, flag 1 | keep |
+| udisks2 | live | links libpolkit-gobject | S, details for the message, flags 0 or 1 | keep |
+| `udisks-rs` | prepared | `src/polkit.rs` | S, details for the message, flags 0 or 1 | keep |
+| `resolved-rs` | live | `src/bus.rs` | S, or P with `pidfd` and `uid`. Flags 0 or 1 | keep |
+| `rtkit-rs` | live | `src/service.rs` | P with `pid`, `start-time`, `uid`. Flags 0 | keep |
+| `power-profiles-rs` | live | `src/polkit.rs` | S, flags 0 | keep |
+| `accounts-rs`, `upower-rs`, `timesyncd-rs`, `cups-rs` | live | no polkit call in the source | none | nothing needed |
+| Config Guard, authsudo, `authd-pkexec` | live | no polkit call in the source | none. They use the authd socket | nothing needed |
+| fwupd | starts on demand | links libpolkit-gobject | S | keep |
+| `gvfsd-admin` | starts on demand | links libpolkit-gobject | P with `pid`, `start-time`, `uid` | keep |
+| ModemManager, pcscd | installed, inactive | link libpolkit-gobject | S, P. pcscd is an action owner, not root | keep, no extra code |
+| flatpak | not installed | `/usr/bin/flatpak` is absent | none | nothing needed |
+| `systemctl`, `loginctl`, `busctl`, `udisksctl` in a terminal | live | `shared/polkit-agent.c` starts `pkttyagent` | registers a text agent | see "Agent methods" |
+| `run0` | installed, no use found in the project repositories | `run/run.c:3031` | temporary authorization methods | removed |
+
+The authd journal from 2026-12-08 to 2026-12-23 (16,372 lines) contains no polkit question. In that time all polkit answers that were needed came without a dialog. The dialog path is kept because NetworkManager, udisks and `systemctl` can still need it.
+
+### Interface parts
+
+| Part | Used by | Decision |
+|---|---|---|
+| `CheckAuthorization` | all callers | build |
+| `CancelCheckAuthorization` | NetworkManager, libpolkit | build |
+| `Changed` | NetworkManager | build |
+| `BackendName`, `BackendVersion`, `BackendFeatures` | libpolkit | build |
+| `RegisterAuthenticationAgentWithOptions`, `UnregisterAuthenticationAgent` | `pkttyagent`, which `systemctl` starts | accept and ignore. authd shows the dialog. An error would print a message for each `systemctl` command in a terminal |
+| `RegisterAuthenticationAgent` | desktop agents. `authd-polkit-agent` is the only one that runs | removed |
+| `AuthenticationAgentResponse`, `AuthenticationAgentResponse2` | the agent and authd | removed |
+| `EnumerateActions` | `pkaction` only | removed |
+| `EnumerateTemporaryAuthorizations`, both `Revoke` methods | `pkcheck` options and `run0` only | removed |
+| Subject `unix-session` | the agent registration and `pkcheck` only | removed for `CheckAuthorization` |
+| `auth_admin_keep`, `auth_self_keep` | 196 of 292 actions, 176 of them for active sessions | build |
+| `imply` and `owner` annotations | systemd, fwupd | build |
+| `exec.path` annotations | stock `pkexec` only | ignored. `authd-pkexec` is installed |
+
+### Policy files
+
+There are 40 files with 292 actions in `/usr/share/polkit-1/actions`. The other three stock directories do not exist: `/etc/polkit-1/actions`, `/run/polkit-1/actions` and `/usr/local/share/polkit-1/actions`. The new process reads all of the `.policy` files, so a package update stays effective.
+
+### Rule files
+
+`/etc/polkit-1/rules.d` is empty. These are the files in `/usr/share/polkit-1/rules.d`:
+
+| File | Result on aso | New form |
+|---|---|---|
+| `50-default.rules` | administrators are the members of `wheel` | code |
+| `org.freedesktop.NetworkManager.rules` | `settings.modify.system`: yes for `wheel` in a local session | code |
+| `org.gtk.vfs.file-operations.rules` | `file-operations-helper`: yes for `wheel` in a local, active session | code |
+| `org.freedesktop.fwupd.rules`, first rule | `update-internal`: yes for `wheel` in a local, active session | code |
+| `org.freedesktop.upower.rules` | five `login1.*-ignore-inhibit` actions: yes for root. Needed with flag 2 | code |
+| `fwupd-refresh.rules` | `get-remotes`, `refresh-remote`: yes for user `fwupd` | code |
+| `org.freedesktop.fwupd.rules`, second rule | user `fwupd-refresh` does not exist | removed |
+| `systemd-networkd.rules` | user `systemd-network` exists, but networkd does not run | removed |
+| `empower.rules` | group `empower` has no members | removed |
+| `10-systemd-logind-root-ignore-inhibitors.rules.example` | polkit does not read `.example` files | nothing needed |
+
+The rules are a small table in the code. A new `.rules` file has no effect. The parity test compares the stock rule directory with this list and fails if a file is added or changed.
+
+## Design
+
+### Where the code runs
+
+| Subject | Inside authd (root) | Separate process (user `polkitd`) |
+|---|---|---|
+| Who can send data to the parser | each local user, directly to a root process | each local user, but to a process without privileges |
+| Crash, hang or memory growth | stops authsudo, Pi grants and Config Guard questions | stops polkit answers only. systemd starts it again |
+| Damage after a takeover | root | all polkit actions, the same as stock polkitd |
+| Data that it needs | all available | all available: bus credentials, `/proc`, `/run/systemd/sessions`, `/run/systemd/users`, group database |
+| Memory | saves two processes, about 17 MB RSS today | saves two processes and adds one. The new value is measured after the build |
+| D-Bus policy and activation | needs a new bus policy for root | the stock policy already lets `polkitd` own the name |
+
+**Choice: the separate process.** authd is the only path to root on this machine, and it must not depend on a public bus parser. The cost is one small process.
+
+### Flow
+
+1. A daemon calls `CheckAuthorization`. The bus supplies the sender's uid and process descriptor.
+2. `authd-polkitd` applies the stock decision order: caller check, action, root, session, rules, temporary authorization, `imply`, then challenge.
+3. If a dialog is needed and permitted, it sends the uid, the session, the action and the message to `/run/authd.sock`.
+4. authd accepts this request only from the uid of `polkitd`, from the kernel peer credentials. It reads the display variables from the user manager of that uid with a child process that runs as that uid. It shows the same session-lock dialog as today.
+5. `authd-polkitd` checks that the subject and the caller still exist, stores a temporary authorization if the action permits it, and answers.
+
+There is no fallback to the stock polkitd.
+
+### Live switch
+
+A drop-in for the stock `polkit.service` replaces `ExecStart`. The unit name, the bus activation file, the user and the stock hardening do not change, so activation cannot start the stock polkitd. Removing the drop-in and starting `authd-polkit-agent` again is the complete rollback. authd keeps the old agent request until the trial is accepted.
+
+## What it must do
+
+- [ ] Take the caller identity only from the bus. Refuse a claimed uid that is not the uid of the process.
+- [ ] Permit questions about another uid, or with details, only from root or an action owner.
+- [ ] Bind a process subject to its start time or process descriptor, and to its uid.
+- [ ] Choose `allow_active`, `allow_inactive` or `allow_any` as stock does, also for services and SSH sessions.
+- [ ] Give root a yes, except with flag 2.
+- [ ] Return an error for an unknown action.
+- [ ] Return the challenge without a dialog when interaction is not permitted or the subject has no local graphical session.
+- [ ] Return "not authorized" after a refusal, a timeout, a dialog error or a lost authd connection.
+- [ ] Give `polkit.dismissed` only after an explicit refusal by the user.
+- [ ] Keep a temporary authorization for 300 seconds at most, for one action. Bind it to the subject process and to processes that stock accepts as its siblings.
+- [ ] Remove it when the process or its session ends, and check that the administrator is still in `wheel`.
+- [ ] Do not store or return an approval after the caller has disconnected or cancelled.
+- [ ] Continue to answer other requests while a dialog is open.
+- [ ] Refuse the dialog request in authd from each uid other than `polkitd`.
+
+## Differences from stock
+
+- A user without a local graphical session gets the challenge in all cases. Stock can ask for a password in an SSH terminal through `pkttyagent`. authd has no password model.
+- The removed interface parts give `UnknownMethod`.
+- A new `.rules` file is ignored.
+- Questions from Pi sessions use the session-lock dialog, as they do today. authd has Pi questions only for authsudo and Config Guard.
+
+## Implementation inventory
+
+- `docs/specs/polkit-authority.md`: this evidence and design. The code is not written yet.
+
+## Tests asserting this spec
+
+None yet.
+
+## Out of scope
+
+- Changes to authsudo, Pi grants and Config Guard questions.
+- Removal of the stock polkit package. libpolkit is still needed by its clients.
