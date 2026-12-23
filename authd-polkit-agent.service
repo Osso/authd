@@ -2,6 +2,9 @@
 Description=authd polkit authentication agent
 After=graphical-session.target dbus.service
 PartOf=graphical-session.target
+# Only for the stock polkitd. polkit-switch creates these files for authd-polkitd.
+ConditionPathExists=!/run/systemd/system/polkit.service.d/authd.conf
+ConditionPathExists=!/etc/systemd/system/polkit.service.d/authd.conf
 
 [Service]
 Type=simple

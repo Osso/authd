@@ -11,27 +11,7 @@ if [[ -n ${DESTDIR:-} ]]; then
 	exit
 fi
 
-# A new authd that does not start is replaced by the previous one, so authsudo stays available.
-authsudo sh -c '
-    set -e
-    install -Dm755 /usr/bin/authd /usr/lib/authd/authd.previous
-    ./install-files.sh
-    ln -sf /usr/bin/authd-pkexec /usr/bin/pkexec
-    systemctl daemon-reload
-    rm -f /run/authd.sock
-    systemctl restart authd
-    sleep 2
-    if ! systemctl is-active --quiet authd || ! [ -S /run/authd.sock ]; then
-        install -m755 /usr/lib/authd/authd.previous /usr/bin/authd
-        systemctl restart authd
-        echo "the new authd did not start; the previous one runs again" >&2
-        exit 1
-    fi
-    # authd refuses questions from a replaced binary.
-    if systemctl cat polkit.service | grep -q authd-polkitd; then
-        systemctl restart polkit.service
-    fi
-'
+authsudo sh "$PWD/deploy-root.sh"
 
 user_runtime_dir="/run/user/$(id -u)"
 user_systemctl() {

@@ -4,22 +4,26 @@
 #   polkit-switch trial USER     authd-polkitd, with a rollback after 10 minutes or at boot
 #   polkit-switch keep USER      make the trial permanent
 #   polkit-switch rollback USER  stock polkitd and the authd-polkit-agent of USER
+#
+# After a failure the exit code is not 0, and one of the two complete setups runs: stock polkitd
+# with the agent, or authd-polkitd with the timer that tries the rollback again. The agent unit
+# has a condition on the two drop-in files, so it does not start next to authd-polkitd.
 set -eu
 
 drop_in=/usr/lib/authd/polkit-authd.conf
 trial=/run/systemd/system/polkit.service.d/authd.conf
 permanent=/etc/systemd/system/polkit.service.d/authd.conf
 timer=authd-polkit-rollback
+delay=${TRIAL_TIME:-10min}
+
+fail() {
+	echo "$1" >&2
+	exit 1
+}
 
 user_systemctl() {
 	setpriv --reuid="$user" --regid="$(id -g "$user")" --init-groups \
-		env XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" systemctl --user "$@"
-}
-
-restart_polkit() {
-	systemctl daemon-reload
-	systemctl reset-failed polkit.service 2>/dev/null || true
-	systemctl restart polkit.service
+		env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user "$@"
 }
 
 backend_is() {
@@ -27,48 +31,81 @@ backend_is() {
 		org.freedesktop.PolicyKit1.Authority BackendName | grep -qx "s \"$1\""
 }
 
-rollback() {
-	rm -f "$trial" "$permanent"
-	restart_polkit
-	systemctl stop "$timer.timer" 2>/dev/null || true
-	user_systemctl enable authd-polkit-agent.service || true
-	# Without a session, the agent starts at the next login.
-	user_systemctl start authd-polkit-agent.service || true
-	backend_is js
-	echo 'polkit.service runs the stock polkitd'
+restart_polkit() {
+	systemctl daemon-reload &&
+		{ systemctl reset-failed polkit.service 2>/dev/null || true; } &&
+		systemctl restart polkit.service
+}
+
+restart_agent() {
+	# Without a user manager, the agent starts at the next login.
+	[ -S "/run/user/$uid/systemd/private" ] || return 0
+	user_systemctl restart authd-polkit-agent.service &&
+		sleep 1 &&
+		user_systemctl is-active --quiet authd-polkit-agent.service
+}
+
+to_authd() {
+	install -Dm644 "$drop_in" "$trial" &&
+		user_systemctl stop authd-polkit-agent.service &&
+		restart_polkit &&
+		backend_is authd
+}
+
+to_stock() {
+	rm -f "$trial" "$permanent" && restart_polkit && backend_is js && restart_agent
+}
+
+timer_runs() {
+	systemctl is-active --quiet "$timer.timer"
+}
+
+stop_timer() {
+	if timer_runs; then systemctl stop "$timer.timer"; fi
+}
+
+# The timer repeats until a rollback stops it.
+start_timer() {
+	stop_timer &&
+		systemd-run --quiet --collect --unit="$timer" --on-active="$delay" \
+			--on-unit-active="$delay" "$(realpath "$0")" rollback "$user"
 }
 
 start_trial() {
-	systemctl stop "$timer.timer" 2>/dev/null || true
-	systemd-run --quiet --collect --unit="$timer" --on-active=10min "$0" rollback "$user"
-	user_systemctl stop authd-polkit-agent.service || true
-	install -Dm644 "$drop_in" "$trial"
-	if restart_polkit && backend_is authd; then
-		echo "authd-polkitd runs. Rollback in 10 minutes without: $0 keep $user"
+	if start_timer && to_authd; then
+		echo "authd-polkitd runs. Rollback after $delay without: $0 keep $user"
 	else
-		echo 'authd-polkitd did not start' >&2
 		rollback
-		exit 1
+		fail 'the trial did not start'
+	fi
+}
+
+rollback() {
+	if to_stock; then
+		stop_timer
+		echo 'polkit.service runs the stock polkitd'
+	else
+		{ timer_runs || start_timer; } && to_authd || to_stock || true
+		fail 'the rollback failed'
 	fi
 }
 
 keep() {
 	backend_is authd
+	timer_runs || start_timer
 	install -Dm644 "$drop_in" "$permanent"
 	rm -f "$trial"
 	systemctl daemon-reload
-	systemctl stop "$timer.timer"
-	user_systemctl disable authd-polkit-agent.service
+	stop_timer
 	echo 'authd-polkitd is permanent'
 }
 
-user=${2:?usage: polkit-switch trial|keep|rollback USER}
+usage='usage: polkit-switch trial|keep|rollback USER'
+user=${2:?$usage}
+uid=$(id -u "$user")
 case $1 in
 trial) start_trial ;;
 keep) keep ;;
 rollback) rollback ;;
-*)
-	echo 'usage: polkit-switch trial|keep|rollback USER' >&2
-	exit 2
-	;;
+*) fail "$usage" ;;
 esac
