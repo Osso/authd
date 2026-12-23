@@ -111,7 +111,7 @@ A drop-in for the stock `polkit.service` replaces `ExecStart`. The unit name, th
 
 After a failure the exit code is not 0, and one of two complete setups runs: stock polkitd with the agent, or authd-polkitd with the timer. The agent unit has a condition on the drop-in files, so it cannot start next to authd-polkitd, also at a login.
 
-authsudo does not use polkit, so it is available in each state. `deploy-root.sh` saves the installed files in `/usr/lib/authd/previous` and restores them after each failure.
+authsudo does not use polkit, so it is available in each state. `deploy-root.sh` saves each file that it replaces in `/usr/lib/authd/previous`. The new authd must answer `authctl --check` within 10 seconds. After each failure the script restores the files, links and modes, removes the added files, and makes the same check with the previous authd. If that fails too, it reports the state of the unit and prints the recovery commands for a root shell. An empty directory that it created can stay.
 
 ## What it must do
 
@@ -156,7 +156,7 @@ authsudo does not use polkit, so it is available in each state. `deploy-root.sh`
 - `polkit-authority/src/authority/tests.rs` and the unit tests in each module: caller rights, sessions, expiry, cancellation, failures.
 - `authd/src/polkit.rs`: refused peers and untrusted text.
 - `polkit-authority/tests/parity.py`: 292 actions, 16 places and three subject kinds against the stock polkitd, with the owners `systemd-resolve` and `pcscd` as callers, and the `Changed` signal. 25,444 cases, no unexpected difference on 2026-12-23. It fails if a process gives no reply or a stock rule file changes.
-- `polkit-authority/tests/switch.py`: trial, keep, manual, timed and automatic rollback, a failure of each call in the switch and in the deploy, NetworkManager, 200 questions at the same time, activation by the bus, a crash, a stopped authd, a question from another process, and `systemctl`, `busctl`, `systemd-run`, `loginctl`, `hostnamectl` below a real systemd.
+- `polkit-authority/tests/switch.py`: trial, keep, manual, timed and automatic rollback, a failure of each call in the switch and in the deploy, a new authd that ends or gives no answer, a previous authd that does not start, NetworkManager, 200 questions at the same time, activation by the bus, a crash, a stopped authd, a question from another process, and `systemctl`, `busctl`, `systemd-run`, `loginctl`, `hostnamectl` below a real systemd.
 
 Time from authsudo to its answer while 200 polkit questions are open, with dialogs that end after 0.2 s: 14 to 24 s with the stock polkitd and the agent, 0.2 to 0.3 s with authd-polkitd.
 
