@@ -8,8 +8,10 @@ overlay on the host's /usr with the files from install-files.sh. Only session-di
 with a program that gives a prepared answer. The host is not changed.
 """
 
+import contextlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -27,6 +29,7 @@ VICTIM = "test-victim.service"
 
 FAKE_DIALOG = """#!/bin/sh
 echo shown >> /run/test/dialogs
+echo "$WAYLAND_SOCKET $(readlink /proc/self/fd/0) $WAYLAND_DISPLAY" > /run/test/connection
 answer=$(cat /run/test/answer)
 case $answer in
 hang) exec sleep infinity ;;
@@ -34,7 +37,8 @@ slow) sleep 0.2; exit 1 ;;
 esac
 exit "$answer"
 """
-ANSWERS = {"confirm": "0", "decline": "1", "timeout": "2", "hang": "hang", "slow": "slow"}
+ANSWERS = {"confirm": "0", "decline": "1", "timeout": "2", "crash": "3",
+           "hang": "hang", "slow": "slow"}
 # Stands for each program that a script calls, and fails the call with the number in fail-at.
 FAILING_PROGRAM = """#!/bin/sh
 name=${0##*/}
@@ -136,8 +140,9 @@ def boot():
     (ROOT / "dev/shm").mkdir()
     write_configuration()
     subprocess.run([PROJECT / "install-files.sh", ROOT], check=True)
-    write_program(ROOT / "usr/bin/session-dialog", FAKE_DIALOG)
     (ROOT / "test/bin").mkdir(parents=True)
+    shutil.copy("/usr/bin/session-dialog", ROOT / "test/bin/session-dialog")
+    write_program(ROOT / "usr/bin/session-dialog", FAKE_DIALOG)
     shutil.copy(__file__, ROOT / "test/bin/switch.py")
     for name in PROJECT_FILES:
         target = ROOT / "test/project" / name
@@ -194,6 +199,7 @@ def run_shell(path):
         display = socket.socket(socket.AF_UNIX)
         display.bind(os.environ["XDG_RUNTIME_DIR"] + "/wayland-1")
         display.listen()
+        control_session("TakeControl", False)
         os.environ["WAYLAND_DISPLAY"] = "wayland-1"
         variables = ["WAYLAND_DISPLAY", "XDG_SESSION_ID"]
         subprocess.run(["systemctl", "--user", "import-environment", *variables], check=True)
@@ -202,9 +208,23 @@ def run_shell(path):
         threading.Thread(target=answer_shell, args=[connection], daemon=True).start()
 
 
+def control_session(method, *arguments):
+    """Call logind as a compositor does. The connection of this process stays open."""
+    from gi.repository import Gio, GLib
+
+    values = GLib.Variant("(b)", arguments) if arguments else None
+    Gio.bus_get_sync(Gio.BusType.SYSTEM).call_sync(
+        "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+        "org.freedesktop.login1.Session", method, values, None, 0, -1, None,
+    )
+
+
 def answer_shell(connection):
     with connection:
         argv = json.loads(connection.recv(65536))
+        if argv[0] in ("TakeControl", "ReleaseControl"):
+            control_session(*argv)
+            return connection.sendall(b"[0, \"\"]")
         done = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         reply = [done.returncode, done.stdout + done.stderr]
         connection.sendall(json.dumps(reply).encode())
@@ -390,6 +410,84 @@ def test_rogue_question(session_id):
     print("ok  a question from another process is refused")
 
 
+OTHER_COMPOSITOR = """
+import os, socket, time
+from switch import control_session
+s = socket.socket(socket.AF_UNIX); s.bind(os.environ["XDG_RUNTIME_DIR"] + "/wayland-9"); s.listen()
+if os.environ.get("TAKE"): control_session("TakeControl", False)
+open("/run/test/other", "w").close()
+time.sleep(60)
+"""
+
+
+@contextlib.contextmanager
+def other_compositor(**variables):
+    """Another process of the user that listens on wayland-9."""
+    settings = [f"{key}={value}" for key, value in variables.items()]
+    argv = ["env", "PYTHONPATH=/test/bin", *settings, "python3", "-c", OTHER_COMPOSITOR]
+    threading.Thread(target=ask_shell, args=["session", *argv], daemon=True).start()
+    wait_for("/run/test/other")
+    yield
+    ask_shell("session", "pkill", "-f", "wayland-9")
+    os.unlink("/run/test/other")
+    Path("/run/user/1000/wayland-9").unlink()
+
+
+def test_display():
+    """A dialog appears only on the compositor that controls the screen session."""
+    authsudo = ["authsudo", "/usr/bin/id", "-u"]
+    restart = ["systemctl", "restart", VICTIM]
+    named = ["env", "WAYLAND_DISPLAY=wayland-9", *authsudo]
+    manager = ["systemctl", "--user", "set-environment"]
+
+    expect("display of the screen", "session", authsudo, "confirm", True, 1)
+    connection = Path("/run/test/connection").read_text()
+    assert re.fullmatch(r"0 socket:\[\d+\] \n", connection), connection
+    with other_compositor():
+        expect("display of another process", "session", named, "confirm", False, 0)
+        ask_shell("session", *manager, "WAYLAND_DISPLAY=wayland-9")
+        expect("display of another process, polkit", "session", restart, "confirm", False, 0)
+        ask_shell("session", *manager, "WAYLAND_DISPLAY=wayland-1")
+    ask_shell("session", "ReleaseControl")
+    expect("no session controller", "session", authsudo, "confirm", False, 0)
+    with other_compositor(TAKE=1):
+        expect("another session controller", "session", authsudo, "confirm", False, 0)
+    ask_shell("session", "TakeControl", False)
+    expect("display of the screen again", "session", restart, "confirm", True, 1)
+
+    lock = ["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+            "org.freedesktop.login1.Session", "SetLockedHint", "b"]
+    assert ask_shell("session", *lock, "true")[0] == 0
+    expect("recovery after a crash", "session", authsudo, "crash", False, 2)
+    assert ask_shell("session", *lock, "false")[0] == 0
+
+
+ATTACH = """
+import ctypes, sys
+sys.exit(ctypes.CDLL(None).ptrace(0x4206, int(sys.argv[1]), 0, 0) != 0)
+"""
+
+
+def test_attach_to_dialog():
+    """With mode 0711, another process of the user cannot attach to the real dialog."""
+    program = Path("/usr/bin/session-dialog")
+    for mode, attached in ((0o755, True), (0o711, False)):
+        program.unlink()
+        shutil.copy("/test/bin/session-dialog", program)
+        program.chmod(mode)
+        argv = ["authsudo", "/usr/bin/id", "-u"]
+        threading.Thread(target=ask_shell, args=["session", *argv], daemon=True).start()
+        find = ["pgrep", "-x", "session-dialog"]
+        wait_until(lambda: subprocess.run(find, stdout=subprocess.DEVNULL).returncode == 0)
+        time.sleep(0.5)
+        code, _ = ask_shell("job", "python3", "-c", ATTACH, root(*find))
+        assert (code == 0) == attached, f"{mode:o}: exit={code}"
+        ask_shell("job", "pkill", "-x", "session-dialog")
+        time.sleep(1)
+    write_program(program, FAKE_DIALOG)
+    print("ok  the dialog program with mode 0711 refuses an attach")
+
+
 def test_automatic_rollback():
     root(SWITCH, "trial", "osso")
     assert_authd()
@@ -404,8 +502,7 @@ def test_automatic_rollback():
     saved = AGENT.read_bytes()
     root("env", "TRIAL_TIME=8s", SWITCH, "trial", "osso")
     write_program(AGENT, "#!/bin/sh\nexit 1\n")
-    failed = "Failed with result"
-    wait_until(lambda: failed in root("journalctl", "-u", "authd-polkit-rollback", "--no-pager"))
+    wait_until(lambda: "the rollback failed" in root("journalctl", "--no-pager"))
     wait_for_state("authd")
     AGENT.unlink()
     AGENT.write_bytes(saved)
@@ -621,6 +718,8 @@ def test():
     test_service_failures()
     test_authsudo()
     test_rogue_question("c1")
+    test_display()
+    test_attach_to_dialog()
     print_memory()
     root(SWITCH, "rollback", "osso")
     assert_stock()
