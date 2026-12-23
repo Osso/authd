@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare authd-polkitd with the installed polkitd.
 
-usage: parity.py AUTHD_POLKITD_BINARY
+usage: parity.py AUTHD_POLKITD_BINARY [--dialogs-only]
 
 Both authorities run unmodified in private namespaces: each one on its own message bus, with the
 installed policy files, a private /run with fake logind state, and private cgroups. The host is
@@ -14,8 +14,10 @@ import itertools
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -98,7 +100,7 @@ def enter_namespaces():
     scope = "systemd-run --user --scope --quiet --collect -p Delegate=yes"
     binary = str(Path(sys.argv[1]).resolve())
     command = f"{scope} {unshare} --mount-proc --cgroup --net --uts".split()
-    inside = [sys.executable, os.path.abspath(__file__), "--inside", binary]
+    inside = [sys.executable, os.path.abspath(__file__), "--inside", binary, *sys.argv[2:]]
     os.execvp(command[0], command + inside)
 
 
@@ -228,10 +230,10 @@ class Client:
         return json.loads(self.process.stdout.readline())
 
 
-def check(connection, subject, action, flags=0, details=None, descriptors=None):
+def check(connection, subject, action, flags=0, details=None, descriptors=None, cancellation=""):
     """The reply, or the D-Bus error name."""
     arguments = GLib.Variant(
-        "((sa{sv})sa{ss}us)", (subject, action, details or {}, flags, "")
+        "((sa{sv})sa{ss}us)", (subject, action, details or {}, flags, cancellation)
     )
     try:
         reply, _ = connection.call_with_unix_fd_list_sync(
@@ -259,7 +261,11 @@ class Report:
         self.differences = []
 
     def compare(self, case, stock, authd):
-        if stock != authd:
+        stock, authd = comparable(stock), comparable(authd)
+        if case[0] in STRICTER:
+            print(f"{case[0]}: stock {describe(stock)}, authd {describe(authd)}")
+            assert describe(stock) == "authorized" and describe(authd) != "authorized"
+        elif stock != authd:
             self.differences.append(f"{case}: stock={stock} authd={authd}")
         self.answers[case[0], describe(stock)] += 1
 
@@ -269,6 +275,20 @@ class Report:
         print(f"cases={self.answers.total()} differences={len(self.differences)}")
         print("\n".join(self.differences[:20]))
         return bool(self.differences)
+
+
+def comparable(answer):
+    """The answer without values that differ between two runs of stock polkitd."""
+    if not isinstance(answer, list):
+        return answer
+    authorized, challenge, details = answer
+    details = dict(details)
+    if "polkit.temporary_authorization_id" in details:
+        details["polkit.temporary_authorization_id"] = "present"
+    elif authorized:
+        # Left over from another action that did not authorize this one. It depends on hash order.
+        details.pop("polkit.retains_authorization_after_challenge", None)
+    return [authorized, challenge, details]
 
 
 def describe(answer):
@@ -307,7 +327,208 @@ def compare_callers(report, clients, actions):
             report.compare(case, *answers)
 
 
-def run_inside(binary):
+AGENT_XML = """<node><interface name="org.freedesktop.PolicyKit1.AuthenticationAgent">
+<method name="BeginAuthentication">
+<arg type="s"/><arg type="s"/><arg type="s"/><arg type="a{ss}"/><arg type="s"/><arg type="a(sa{sv})"/>
+</method><method name="CancelAuthentication"><arg type="s"/></method></interface></node>"""
+AGENT_PATH = "/test/Agent"
+# Stock authorizes here and authd-polkitd must not.
+STRICTER = {"dialog: kept, session ended", "dialog: subject exits"}
+KEEP_ACTION = "org.freedesktop.systemd1.manage-units"
+ONCE_ACTION = "org.freedesktop.fwupd.modify-remote"
+
+
+class Dialogs:
+    """Answers the dialogs of both sides: a stock agent and a fake authd."""
+
+    ANSWERS = {"confirm": b"Confirmed", "decline": b"Declined", "fail": b"Unavailable"}
+
+    def __init__(self, stock):
+        self.answer = "confirm"
+        self.shown = collections.Counter()
+        self.release = threading.Event()
+        self.release.set()
+        self.stock = stock
+        interface = Gio.DBusNodeInfo.new_for_xml(AGENT_XML).interfaces[0]
+        stock.register_object(AGENT_PATH, interface, self.agent_call, None, None)
+        # An agent for a session must run in it.
+        (CGROUPS / SESSION_4 / "cgroup.procs").write_text(str(os.getpid()))
+        self.register_agent()
+        self.start_authd()
+        threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
+
+    def register_agent(self):
+        subject = ("unix-session", {"session-id": GLib.Variant("s", "4")})
+        arguments = (subject, "C", AGENT_PATH)
+        error = call(self.stock, "RegisterAuthenticationAgent", "((sa{sv})ss)", arguments)
+        assert error is None, error
+
+    def start_authd(self):
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind("/run/authd.sock")
+        os.chmod("/run/authd.sock", 0o666)
+        self.server.listen()
+        threading.Thread(target=self.serve_authd, daemon=True).start()
+
+    def serve_authd(self):
+        while True:
+            connection, _ = self.server.accept()
+            threading.Thread(target=self.answer_authd, args=[connection], daemon=True).start()
+
+    def answer_authd(self, connection):
+        with connection:
+            assert b"PolkitConfirm" in connection.recv(65536)
+            self.shown["authd"] += 1
+            self.release.wait()
+            text = self.ANSWERS[self.answer]
+            connection.sendall(bytes([0xA0 | len(text)]) + text)
+
+    def agent_call(self, _bus, _sender, _path, _interface, method, arguments, invocation):
+        if method != "BeginAuthentication":
+            return invocation.return_value(None)
+        self.shown["stock"] += 1
+        return threading.Thread(
+            target=self.answer_stock, args=[arguments[4], invocation], daemon=True
+        ).start()
+
+    def answer_stock(self, cookie, invocation):
+        self.release.wait()
+        if self.answer == "confirm":
+            identity = ("unix-user", {"uid": GLib.Variant("u", OSSO)})
+            method = "AuthenticationAgentResponse2"
+            # Fails for a cancelled question.
+            call(self.stock, method, "(us(sa{sv}))", (OSSO, cookie, identity))
+            invocation.return_value(None)
+        else:
+            error = "Cancelled" if self.answer == "decline" else "Failed"
+            invocation.return_dbus_error(f"{NAME}.Error.{error}", "test")
+
+
+def call(connection, method, signature, arguments):
+    """None after success, else the D-Bus error name."""
+    try:
+        connection.call_sync(
+            NAME, AUTHORITY, NAME + ".Authority", method,
+            GLib.Variant(signature, arguments), None, 0, -1, None,
+        )
+    except GLib.Error as error:
+        return Gio.DBusError.get_remote_error(error)
+    return None
+
+
+class PendingCheck(threading.Thread):
+    def __init__(self, *arguments, **options):
+        super().__init__(daemon=True)
+        self.arguments, self.options, self.reply = arguments, options, "no reply"
+        self.start()
+
+    def run(self):
+        self.reply = check(*self.arguments, **self.options)
+
+    def result(self):
+        self.join(10)
+        return self.reply
+
+
+def compare_dialogs(report, connections, dialogs):
+    places = {place.name: place for place in PLACES}
+    session = places["graphical session"]
+    client, other = Client(session), Client(session)
+
+    def both(name, action, flags, who=client, kind="pidfd"):
+        answers = []
+        for side in SIDES:
+            subject, descriptors = who.subject(kind, side)
+            answers.append(check(connections[side], subject, action, flags, None, descriptors))
+        report.compare(("dialog: " + name,), *answers)
+        return answers
+
+    for answer in ("decline", "fail"):
+        dialogs.answer = answer
+        both(answer, KEEP_ACTION, 1)
+        both(f"after {answer}", KEEP_ACTION, 0)
+    dialogs.answer = "confirm"
+    both("confirm once", ONCE_ACTION, 1)
+    both("after confirm once", ONCE_ACTION, 0)
+    both("confirm and keep", KEEP_ACTION, 1)
+    for kind in ("name", "pid", "pidfd"):
+        both(f"kept, {kind}", KEEP_ACTION, 0, kind=kind)
+    both("kept, other action", ONCE_ACTION, 0)
+    both("kept, other process", KEEP_ACTION, 0, other)
+    before = dict(dialogs.shown)
+    for name in ("remote user", "system service", "own remote session"):
+        both(f"no dialog for {name}", KEEP_ACTION, 1, Client(places[name]))
+    assert before == dict(dialogs.shown), f"unexpected dialog: {before} {dialogs.shown}"
+    state = Path("/run/systemd/sessions/4")
+    text = state.read_text()
+    state.unlink()
+    both("kept, session ended", KEEP_ACTION, 0)
+    state.write_text(text)
+    compare_slow_dialogs(report, connections, dialogs, other)
+
+
+def compare_slow_dialogs(report, connections, dialogs, client):
+    cancelled, duplicates, meanwhile, unknown, exited = [], [], [], [], []
+    for side in SIDES:
+        connection = connections[side]
+        subject, _ = client.subject("name", side)
+
+        def pending(subject=subject, action=KEEP_ACTION, side=side):
+            shown = dialogs.shown[side]
+            started = PendingCheck(connection, subject, action, 1, cancellation="c1")
+            wait_until(lambda: dialogs.shown[side] > shown, f"{side} dialog")
+            return started
+
+        dialogs.release.clear()
+        slow = pending()
+        duplicates.append(check(connection, subject, KEEP_ACTION, 1, cancellation="c1"))
+        begin = time.monotonic()
+        meanwhile.append(check(connection, subject, "org.freedesktop.login1.power-off"))
+        assert time.monotonic() - begin < 1, f"{side} is blocked by a dialog"
+        call(connection, "CancelCheckAuthorization", "(s)", ("c1",))
+        cancelled.append(slow.result())
+        unknown.append(call(connection, "CancelCheckAuthorization", "(s)", ("c1",)))
+        dialogs.release.set()
+        time.sleep(0.2)
+
+        victim = Client(client.place)
+        dialogs.release.clear()
+        slow = pending(victim.subject("name", side)[0])
+        victim.process.kill()
+        victim.process.wait()
+        dialogs.release.set()
+        exited.append(slow.result())
+    report.compare(("dialog: duplicate cancellation id",), *duplicates)
+    report.compare(("dialog: other check meanwhile",), *meanwhile)
+    report.compare(("dialog: cancelled",), *cancelled)
+    report.compare(("dialog: cancel unknown id",), *unknown)
+    report.compare(("dialog: subject exits",), *exited)
+
+
+def compare_pkcheck(report, dialogs):
+    session = Client(PLACES[0])
+    pid = session.process.pid
+    process = f"{pid},{start_time(pid)},{OSSO}"
+    for answer, options in (("decline", []), ("decline", ["-u"]), ("confirm", ["-u"]), ("fail", [])):
+        dialogs.answer = answer
+        codes = []
+        for side in SIDES:
+            environment = os.environ | {"DBUS_SYSTEM_BUS_ADDRESS": address(side)}
+            argv = ["pkcheck", "--action-id", KEEP_ACTION, "--process", process, *options]
+            codes.append(subprocess.run(argv, env=environment, capture_output=True).returncode)
+        report.compare((f"pkcheck {options} {answer}",), *(f"exit.{code}" for code in codes))
+
+
+def check_without_authd(connection, dialogs):
+    """A question that authd does not answer is refused."""
+    dialogs.server.close()
+    os.unlink("/run/authd.sock")
+    subject, _ = Client(PLACES[0]).subject("name", "authd")
+    reply = check(connection, subject, KEEP_ACTION, 1)
+    assert reply[:2] == [False, False], reply
+
+
+def run_inside(binary, dialogs_only):
     prepare_filesystem()
     # The other users cannot read the project directory.
     shutil.copy(binary, "/run/authd-polkitd")
@@ -317,6 +538,17 @@ def run_inside(binary):
     clients = [Client(place) for place in PLACES]
     actions = installed_actions(connections["stock"])
     report = Report()
+    if not dialogs_only:
+        compare_actions(report, connections, clients, actions)
+    dialogs = Dialogs(connections["stock"])
+    compare_dialogs(report, connections, dialogs)
+    compare_pkcheck(report, dialogs)
+    check_without_authd(connections["authd"], dialogs)
+    print(f"actions={len(actions)} places={len(PLACES)}")
+    return report.finish()
+
+
+def compare_actions(report, connections, clients, actions):
     set_osso_state("online")
     in_osso_session = [client for client in clients if "user-1000" in client.place.cgroup]
     compare_defaults(report, connections, in_osso_session, actions + ["test.unknown"], "online")
@@ -325,15 +557,13 @@ def run_inside(binary):
     owned = [action for action in actions if "color-manager" in action or "packagekit" in action]
     sample = ["org.freedesktop.login1.power-off", "org.freedesktop.systemd1.manage-units"]
     compare_callers(report, clients, sample + owned[:3] + ["test.unknown"])
-    print(f"actions={len(actions)} places={len(PLACES)}")
-    return report.finish()
 
 
 def main():
     if sys.argv[1] == "--client":
         return run_client()
     if sys.argv[1] == "--inside":
-        return run_inside(sys.argv[2])
+        return run_inside(sys.argv[2], "--dialogs-only" in sys.argv)
     check_rule_files()
     return enter_namespaces()
 

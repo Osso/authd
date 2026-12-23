@@ -38,7 +38,6 @@ pub enum Error {
     #[zbus(error)]
     ZBus(zbus::Error),
     Failed(String),
-    Cancelled(String),
     NotAuthorized(String),
     CancellationIdNotUnique(String),
 }
@@ -81,6 +80,7 @@ impl Service {
         request: Request,
         subject: RawSubject,
         mut details: Details,
+        cancelled: &Notify,
     ) -> Result<Reply, Error> {
         let caller_uid = self.identify(&request.caller).await?.uid;
         let subject = self.resolve(subject).await?;
@@ -112,7 +112,10 @@ impl Service {
             details.insert(key.into(), "true".into());
         }
         info!("asking uid {} about {}", dialog.uid, dialog.action_id);
-        let answer = ask_authd(dialog).await;
+        let answer = tokio::select! {
+            answer = ask_authd(dialog) => answer,
+            () = cancelled.notified() => PolkitAnswer::Unavailable,
+        };
         info!("answer for {}: {answer:?}", request.action_id);
         if answer == PolkitAnswer::Declined {
             details.insert("polkit.dismissed".into(), "true".into());
@@ -244,10 +247,8 @@ impl Service {
             action_id,
             flags,
         };
-        tokio::select! {
-            reply = self.answer(request, subject, details) => Ok((reply?,)),
-            () = check.cancelled.notified() => Err(Error::Cancelled("Check was cancelled".into())),
-        }
+        let reply = self.answer(request, subject, details, &check.cancelled);
+        Ok((reply.await?,))
     }
 
     fn cancel_check_authorization(
