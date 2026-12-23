@@ -461,7 +461,9 @@ def wait_until(condition):
 
 
 def wait_for_state(name):
-    wait_until(lambda: setup() == name)
+    """Wait until the timer's rollback has ended with this setup."""
+    argv = ["systemctl", "is-active", "--quiet", "authd-polkit-rollback.service"]
+    wait_until(lambda: subprocess.run(argv).returncode != 0 and setup() == name)
 
 
 def fail_each_call(name, prepare, argv, check):
