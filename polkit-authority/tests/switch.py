@@ -602,6 +602,8 @@ def test_failures_of_the_switch():
         def check(code, case):
             found = setup()
             allowed = [state] if code == 0 else ["stock", "authd"]
+            if "failed: id -u osso" in case:
+                allowed.append("authd kept")  # The first call: nothing has changed.
             assert found in allowed, f"{case}\nexit={code} setup={found}"
         return check
 
