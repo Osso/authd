@@ -1,6 +1,6 @@
 # authd
 
-A minimal privilege escalation daemon for Wayland, designed as a polkit replacement.
+A minimal privilege escalation daemon for Wayland, with a replacement for the polkit daemon (`authd-polkitd`). See [the switch](#polkit-authority-switch) for its state on a machine.
 
 ## Architecture
 
@@ -20,6 +20,7 @@ A minimal privilege escalation daemon for Wayland, designed as a polkit replacem
 ┌─────────────────────────────────────────────────────────────────┐
 │                     polkit Compat Flow                           │
 │  Legacy App ──► pkexec (shim) ──► authctl ──► authd ──► Target  │
+│  D-Bus service ──► authd-polkitd ──► authd ──► dialog           │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -37,16 +38,16 @@ Setuid binary for terminal use. Checks policies, optionally prompts for password
 ### pkexec (compatibility shim)
 Drop-in replacement for polkit's pkexec. Translates pkexec invocations to authctl.
 
+### authd-polkitd (polkit authority)
+Owns `org.freedesktop.PolicyKit1` in place of the stock `polkitd`, when it is switched on. It runs as
+user `polkitd`, reads the installed `.policy` files, and asks authd for the confirmation dialog.
+There is no password. The rules are a table in `polkit-authority/src/rules.rs`; a new `.rules` file
+has no effect. The spec is [docs/specs/polkit-authority.md](docs/specs/polkit-authority.md).
+
 ### authd-polkit-agent (polkit authentication agent)
-Runs in the user's graphical session and registers with the real `polkitd` as
-the session's authentication agent (over D-Bus/zbus). When polkit needs the user
-to authenticate (e.g. `systemctl` → `org.freedesktop.systemd1.manage-units`), it
-forwards the request to the root `authd` daemon, which shows its confirm dialog
-and — on approval — asserts `AuthenticationAgentResponse2` to polkitd. This is an
-allow/forbid model: **no password**, just authd's existing confirmation. polkitd
-trusts the response because authd is root (the same trust model as polkit's own
-setuid `polkit-agent-helper-1`). Enable the shipped user unit with
-`systemctl --user enable --now authd-polkit-agent`.
+Used only with the stock `polkitd`. It runs in the graphical session of the user and registers as the
+authentication agent. It sends each question to authd, which shows the confirmation dialog. After an
+approval, authd gives the answer to `polkitd`, which trusts it because authd is root.
 
 ### authd-policy (library)
 Shared policy engine used by both authd and authsudo.
@@ -120,7 +121,33 @@ Use the repository deployment script:
 ./deploy.sh
 ```
 
-It builds with `--locked`, installs the authd binaries and service files, reloads/restarts the system `authd.service`, and reloads the current user manager. It restarts `authd-polkit-agent.service` only when that unit is enabled or already active; a disabled externally managed agent remains untouched. The separate `session-dialog` project must already have installed `/usr/bin/session-dialog`; authd launches that binary for confirmation dialogs.
+The script builds with `--locked`, installs the files from `install-files.sh`, and restarts `authd.service`. If the new authd does not start, the script restores the previous binary. It restarts `polkit.service` when that unit runs `authd-polkitd`, because authd refuses questions from a replaced binary. It restarts `authd-polkit-agent.service` only when that unit is enabled or active. With `DESTDIR`, the script only installs below that directory. The separate `session-dialog` project must already have installed `/usr/bin/session-dialog`.
+
+`deploy.sh` does not change which polkit authority runs.
+
+### polkit authority switch
+
+Run these commands with authsudo. `USER` is the user of the graphical session.
+
+```bash
+/usr/lib/authd/polkit-switch trial USER     # authd-polkitd. Rollback after 10 minutes or at boot
+/usr/lib/authd/polkit-switch keep USER      # make the trial permanent
+/usr/lib/authd/polkit-switch rollback USER  # stock polkitd and authd-polkit-agent
+```
+
+The switch is a drop-in for the stock `polkit.service`. The polkit package stays installed. This command shows the active authority: `authd`, or `js` for the stock one.
+
+```bash
+busctl get-property org.freedesktop.PolicyKit1 /org/freedesktop/PolicyKit1/Authority org.freedesktop.PolicyKit1.Authority BackendName
+```
+
+### Tests
+
+- `./run-tests.sh`: format, unit tests and clippy.
+- `polkit-authority/tests/parity.py target/release/authd-polkitd`: compares each installed action with the stock `polkitd`. Run it after an update of polkit or of a package with `.policy` or `.rules` files.
+- `polkit-authority/tests/switch.py`: tests the switch, the rollback and real clients in a container. It needs a release build.
+
+Both Python tests run in private namespaces and do not change the host.
 
 ## Verified deployment state
 
@@ -292,16 +319,11 @@ auth = "none"
 | Feature           | authd                  | polkit                    |
 |-------------------|------------------------|---------------------------|
 | Config format     | TOML                   | XML + JavaScript          |
-| Complexity        | ~2000 lines Rust       | ~50000 lines C            |
-| D-Bus usage       | agent only (zbus)      | full Authority + agents   |
+| D-Bus usage       | `authd-polkitd` and the agent | full Authority + agents |
 | GUI toolkit       | iced (Wayland-native)  | GTK                       |
 | CLI support       | authsudo               | pkexec only               |
 
-> **D-Bus note:** authd's own daemon protocol is D-Bus-free (msgpack over a Unix
-> socket). The optional `authd-polkit-agent` does use D-Bus (zbus): it registers
-> with the real `polkitd` as the session's authentication agent so that bare
-> `systemctl`/`NetworkManager`/etc. prompts route through authd's confirm dialog
-> instead of polkit-gnome. See "polkit authentication agent" below.
+The protocol of authd is msgpack over a Unix socket. Only `authd-polkitd` and `authd-polkit-agent` use D-Bus.
 
 ## License
 

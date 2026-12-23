@@ -1,5 +1,5 @@
 //! The stock JavaScript rules that have an effect on this machine, as code.
-//! `tests/parity` fails when the installed rule files differ from the ones converted here.
+//! `tests/parity.py` fails when the installed rule files differ from the ones converted here.
 
 use crate::actions::{Action, Implicit};
 use crate::authority::Subject;
