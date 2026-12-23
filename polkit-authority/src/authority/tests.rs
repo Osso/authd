@@ -156,10 +156,11 @@ fn a_grant_covers_one_action_process_and_session() {
     let refused = [
         question("test.steps", &subject, other_session),
         question("test.steps", &subject, None),
-        question("test.child", &subject, None),
+        question("test.grandchild", &subject, active()),
     ];
     assert_eq!(verdict(&refused[0]).0, Verdict::Challenge(KEEP));
     assert_eq!(verdict(&refused[1]).0, Verdict::Refused);
+    assert_eq!(verdict(&refused[2]).0, Verdict::Refused);
     authority.remove_grant(&id);
     let again = verdict(&question("test.steps", &subject, active())).0;
     assert_eq!(again, Verdict::Challenge(KEEP));

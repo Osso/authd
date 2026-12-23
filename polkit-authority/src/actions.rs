@@ -6,10 +6,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 use tracing::warn;
 
-const ACTION_DIRS: [&str; 4] = [
+pub const ACTION_DIRS: [&str; 4] = [
     "/etc/polkit-1/actions",
     "/run/polkit-1/actions",
     "/usr/local/share/polkit-1/actions",
@@ -72,11 +71,10 @@ pub struct Action {
 
 pub type Actions = HashMap<String, Action>;
 
-/// The parsed policy files, read again when a policy directory changes.
+/// The parsed policy files.
 pub struct ActionPool {
     dirs: Vec<PathBuf>,
-    modified: Vec<Option<SystemTime>>,
-    actions: Arc<Actions>,
+    actions: Option<Arc<Actions>>,
 }
 
 impl ActionPool {
@@ -85,27 +83,23 @@ impl ActionPool {
     }
 
     fn new(dirs: Vec<PathBuf>) -> Self {
-        let modified = modification_times(&dirs);
-        let actions = Arc::new(read_dirs(&dirs));
         Self {
             dirs,
-            modified,
-            actions,
+            actions: None,
         }
     }
 
     pub fn current(&mut self) -> Arc<Actions> {
-        if modification_times(&self.dirs) != self.modified {
-            *self = Self::new(std::mem::take(&mut self.dirs));
-        }
-        Arc::clone(&self.actions)
+        let actions = self
+            .actions
+            .get_or_insert_with(|| Arc::new(read_dirs(&self.dirs)));
+        Arc::clone(actions)
     }
-}
 
-fn modification_times(dirs: &[PathBuf]) -> Vec<Option<SystemTime>> {
-    dirs.iter()
-        .map(|dir| fs::metadata(dir).and_then(|meta| meta.modified()).ok())
-        .collect()
+    /// Reads the files again for the next question.
+    pub fn forget(&mut self) {
+        self.actions = None;
+    }
 }
 
 fn read_dirs(dirs: &[PathBuf]) -> Actions {
@@ -234,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_directory_is_read_again_and_a_bad_file_is_ignored() {
+    fn files_are_read_again_after_forget_and_a_bad_file_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = ActionPool::new(vec![dir.path().to_path_buf()]);
         assert!(pool.current().is_empty());
@@ -242,10 +236,7 @@ mod tests {
         fs::write(dir.path().join("bad.policy"), "<policyconfig>").unwrap();
         fs::write(dir.path().join("ignored.txt"), POLICY).unwrap();
         fs::write(dir.path().join("good.policy"), POLICY).unwrap();
-        fs::File::open(dir.path())
-            .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH)
-            .unwrap();
+        pool.forget();
 
         let ids: Vec<_> = pool.current().keys().cloned().collect();
         assert_eq!(ids, ["org.example.edit"]);

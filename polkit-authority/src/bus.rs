@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedMutexGuard};
 use tracing::{error, info};
 use zbus::fdo::DBusProxy;
 use zbus::message::Header;
@@ -51,6 +51,13 @@ impl From<Refusal> for Error {
     }
 }
 
+/// The argument of `Changed`, with the numbers that stock uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Actions = 0,
+    Sessions = 1,
+}
+
 struct Request {
     /// Unique bus name.
     caller: String,
@@ -63,15 +70,19 @@ pub struct Service {
     bus: DBusProxy<'static>,
     authority: Arc<Authority>,
     checks: RunningChecks,
+    /// One question at a time is open in authd. The others wait here, so that they cannot put
+    /// more than one dialog before the dialog of authsudo.
+    dialog_turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Service {
-    pub async fn new(connection: Connection, authority: Authority) -> zbus::Result<Self> {
+    pub async fn new(connection: Connection, authority: Arc<Authority>) -> zbus::Result<Self> {
         Ok(Self {
             bus: DBusProxy::new(&connection).await?,
             connection,
-            authority: Arc::new(authority),
+            authority,
             checks: RunningChecks::default(),
+            dialog_turn: Arc::default(),
         })
     }
 
@@ -111,9 +122,8 @@ impl Service {
             let key = "polkit.retains_authorization_after_challenge";
             details.insert(key.into(), "true".into());
         }
-        info!("asking uid {} about {}", dialog.uid, dialog.action_id);
         let answer = tokio::select! {
-            answer = ask_authd(dialog) => answer,
+            answer = self.ask(dialog, &request.caller, &question) => answer,
             () = cancelled.notified() => PolkitAnswer::Unavailable,
         };
         info!("answer for {}: {answer:?}", request.action_id);
@@ -129,7 +139,22 @@ impl Service {
         Ok((authorized, false, details))
     }
 
-    /// Whether the caller, the subject and its session still exist after the dialog.
+    /// Asks when no other question is open, if somebody still waits for the answer.
+    async fn ask(
+        &self,
+        dialog: PolkitQuestion,
+        caller: &str,
+        question: &Question<'_>,
+    ) -> PolkitAnswer {
+        let turn = Arc::clone(&self.dialog_turn).lock_owned().await;
+        if !self.is_current(caller, question).await {
+            return PolkitAnswer::Unavailable;
+        }
+        info!("asking uid {} about {}", dialog.uid, dialog.action_id);
+        ask_authd(dialog, turn).await
+    }
+
+    /// Whether the caller, the subject and its session still exist.
     async fn is_current(&self, caller: &str, question: &Question<'_>) -> bool {
         let subject = question.subject;
         let session_id = |session: &Session| session.id.clone();
@@ -199,13 +224,13 @@ impl Service {
     /// Stores the authorization and removes it after its lifetime.
     async fn store_grant(&self, grant: Grant) -> String {
         let id = self.authority.add_grant(grant);
-        announce_change(&self.connection).await;
+        announce_change(&self.connection, Change::Actions).await;
         let (connection, authority) = (self.connection.clone(), Arc::clone(&self.authority));
         let expired = id.clone();
         tokio::spawn(async move {
             tokio::time::sleep(LIFETIME).await;
             authority.remove_grant(&expired);
-            announce_change(&connection).await;
+            announce_change(&connection, Change::Actions).await;
         });
         id
     }
@@ -229,7 +254,7 @@ impl Service {
     }
 
     #[zbus(signal)]
-    async fn changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+    async fn changed(emitter: &SignalEmitter<'_>, change: u16) -> zbus::Result<()>;
 
     async fn check_authorization(
         &self,
@@ -337,10 +362,14 @@ fn grant_for(question: &Question, implicit: Implicit) -> Result<Grant, Error> {
     })
 }
 
-/// One connection for each question, so authd's reply cannot belong to another one.
-async fn ask_authd(question: PolkitQuestion) -> PolkitAnswer {
+/// One connection for each question, so authd's reply cannot belong to another one. The turn
+/// ends when authd has answered, also if the question was cancelled before.
+async fn ask_authd(question: PolkitQuestion, turn: OwnedMutexGuard<()>) -> PolkitAnswer {
     let request = DaemonRequest::PolkitConfirm(question);
-    let call = tokio::task::spawn_blocking(move || Client::call(SOCKET_PATH, &request));
+    let call = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        Client::call(SOCKET_PATH, &request)
+    });
     match call.await {
         Ok(Ok(answer)) => answer,
         Ok(Err(error)) => {
@@ -354,9 +383,9 @@ async fn ask_authd(question: PolkitQuestion) -> PolkitAnswer {
     }
 }
 
-async fn announce_change(connection: &Connection) {
+pub async fn announce_change(connection: &Connection, change: Change) {
     let sent = match SignalEmitter::new(connection, PATH) {
-        Ok(emitter) => Service::changed(&emitter).await,
+        Ok(emitter) => Service::changed(&emitter, change as u16).await,
         Err(error) => Err(error),
     };
     if let Err(error) = sent {

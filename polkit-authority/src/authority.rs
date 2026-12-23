@@ -67,6 +67,10 @@ impl Authority {
         lock(&self.pool).current()
     }
 
+    pub fn forget_actions(&self) {
+        lock(&self.pool).forget();
+    }
+
     pub fn session_of(&self, subject: &Subject) -> Option<Session> {
         session_of_cgroup(&self.logind_state, subject.process.as_ref()?.cgroup())
     }
