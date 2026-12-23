@@ -35,7 +35,7 @@ The pidfd inode is unique from Linux 6.9. On an older kernel only the pid is com
 
 - `authd/src/display.rs`: the session, the controller and the comparison.
 - `authd/src/dialog.rs`: connects when the dialog has its turn, and again for the recovery.
-- session-dialog, `src/lib.rs`: `spawn_dialog` and `spawn_selection_dialog` accept the connection. Commit `eb1f031` or later.
+- session-dialog, `src/lib.rs`: `spawn_dialog` and `spawn_selection_dialog` accept the connection. Commit `c55e924` or later.
 
 ## Tests asserting this spec
 

@@ -79,7 +79,7 @@ Decision labels must be nonblank, contain no control characters and occupy at mo
 
 The choice dialog retains the title, message, detail, target validation, session lock serialization and watchdogs of the normal confirmation. A selection returns `Selected { decision_id }`, including the deny ID. Explicit denial or cancellation without a selection returns `Declined`, timeout returns `Unavailable`, and a dialog error returns `Error`. Authd does not interpret IDs or store session grants. The three typed outcomes are returned only for choice requests; an omitted `choices` field preserves the previous MessagePack request representation and responses. A caller requesting choices must not treat a legacy `Confirmed` as a typed grant.
 
-The choice prompt requires a `session-dialog` binary that supports the typed selection protocol (commit `eb1f031` or later).
+The choice prompt requires a `session-dialog` binary that supports the typed selection protocol (commit `c55e924` or later).
 
 ## Pi session approval for authsudo
 
@@ -121,7 +121,7 @@ Use the repository deployment script:
 ./deploy.sh
 ```
 
-The script builds with `--locked`, installs the files from `install-files.sh`, and restarts `authd.service`. The new authd must answer within 10 seconds (`authctl --check`, without a dialog). If a step after the build fails, the script restores the previous files from `/usr/lib/authd/previous` and starts the previous authd, so authsudo stays available. If the previous authd does not answer either, the script prints the recovery commands. Keep a root shell open for them, because authsudo does not work then. It restarts `polkit.service` when that unit runs `authd-polkitd`, because authd refuses questions from a replaced binary. It restarts `authd-polkit-agent.service` only when that unit is enabled or active. With `DESTDIR`, the script only installs below that directory. Install the separate `session-dialog` project first. It must already have installed `/usr/bin/session-dialog`, with mode 0711. A build needs its commit `eb1f031`.
+The script builds with `--locked`, installs the files from `install-files.sh`, and restarts `authd.service`. The new authd must answer within 10 seconds (`authctl --check`, without a dialog). If a step after the build fails, the script restores the previous files from `/usr/lib/authd/previous` and starts the previous authd, so authsudo stays available. If the previous authd does not answer either, the script prints the recovery commands. Keep a root shell open for them, because authsudo does not work then. It restarts `polkit.service` when that unit runs `authd-polkitd`, because authd refuses questions from a replaced binary. It restarts `authd-polkit-agent.service` only when that unit is enabled or active. With `DESTDIR`, the script only installs below that directory. Install the separate `session-dialog` project first. It must already have installed `/usr/bin/session-dialog`, with mode 0711. A build needs its commit `c55e924`.
 
 `deploy.sh` does not change which polkit authority runs.
 
