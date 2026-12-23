@@ -19,7 +19,7 @@ tracing-subscriber.workspace = true
 thiserror.workspace = true
 anyhow = "1"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-session-dialog = { git = "https://github.com/Osso/session-dialog", rev = "7595d94040da1d142a4a024a7f1f6d589d80677d" }
+session-dialog = { git = "https://github.com/Osso/session-dialog", rev = "da8f821b31269d3b0619377dc4506e14766f4208" }
 
 [dev-dependencies]
 pi-session = { workspace = true, features = ["testing"] }
