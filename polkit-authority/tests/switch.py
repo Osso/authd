@@ -29,7 +29,7 @@ VICTIM = "test-victim.service"
 
 FAKE_DIALOG = """#!/bin/sh
 echo shown >> /run/test/dialogs
-echo "$WAYLAND_SOCKET $(readlink /proc/self/fd/0) $WAYLAND_DISPLAY" > /run/test/connection
+echo "$WAYLAND_SOCKET $(readlink /proc/self/fd/0)$WAYLAND_DISPLAY$XDG_RUNTIME_DIR" > /run/test/connection
 answer=$(cat /run/test/answer)
 case $answer in
 hang) exec sleep infinity ;;
@@ -451,7 +451,7 @@ def test_display():
 
     expect("display of the screen", "session", authsudo, "confirm", True, 1)
     connection = Path("/run/test/connection").read_text()
-    assert re.fullmatch(r"0 socket:\[\d+\] \n", connection), connection
+    assert re.fullmatch(r"0 socket:\[\d+\]\n", connection), connection
     with other_compositor():
         expect("display of another process", "session", named, "confirm", False, 0)
         ask_shell("session", *manager, "WAYLAND_DISPLAY=wayland-9")
