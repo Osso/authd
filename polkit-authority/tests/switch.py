@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Test polkit-switch and authd-polkitd below a real systemd.
 
-usage: switch.py            (needs the release build)
+usage: switch.py    (needs the release builds of authd and of ../../lib/session-dialog)
 
 Boots systemd, logind, dbus-broker, polkit and authd in an unprivileged container. Its /usr is an
-overlay on the host's /usr with the files from install-files.sh. Only session-dialog is replaced,
-with a program that gives a prepared answer. The host is not changed.
+overlay on the host's /usr with the files from install-files.sh. A program that gives a prepared
+answer replaces session-dialog, except in dialogs.py. The host is not changed.
 """
 
 import contextlib
@@ -24,6 +24,7 @@ PROJECT = Path(__file__).resolve().parents[2]
 ROOT = PROJECT / "target/switch-root"
 RESULT = PROJECT / "target/switch-result"
 CONSOLE = PROJECT / "target/switch-console"
+DIALOG = PROJECT / "../../lib/session-dialog/target/release/session-dialog"
 SWITCH = "/usr/lib/authd/polkit-switch"
 VICTIM = "test-victim.service"
 
@@ -141,9 +142,14 @@ def boot():
     write_configuration()
     subprocess.run([PROJECT / "install-files.sh", ROOT], check=True)
     (ROOT / "test/bin").mkdir(parents=True)
-    shutil.copy("/usr/bin/session-dialog", ROOT / "test/bin/session-dialog")
     write_program(ROOT / "usr/bin/session-dialog", FAKE_DIALOG)
     shutil.copy(__file__, ROOT / "test/bin/switch.py")
+    shutil.copy(Path(__file__).with_name("dialogs.py"), ROOT / "test/bin/dialogs.py")
+    for version, programs in {"old": Path("/usr/bin"), "new": PROJECT / "target/release"}.items():
+        (ROOT / "test" / version).mkdir()
+        shutil.copy(programs / "authd", ROOT / "test" / version / "authd")
+    shutil.copy("/usr/bin/session-dialog", ROOT / "test/old/session-dialog")
+    shutil.copy(DIALOG, ROOT / "test/new/session-dialog")
     for name in PROJECT_FILES:
         target = ROOT / "test/project" / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -172,6 +178,7 @@ def write_configuration():
     etc = ROOT / "etc"
     for name in ("passwd", "group", "nsswitch.conf", "ld.so.cache", "ld.so.conf"):
         shutil.copy(f"/etc/{name}", etc / name)
+    shutil.copytree("/etc/fonts", etc / "fonts", symlinks=True)
     (etc / "machine-id").write_text("0123456789abcdef0123456789abcdef\n")
     (etc / "polkit-1/rules.d").mkdir(parents=True)
     (etc / "pam.d").mkdir()
@@ -483,7 +490,7 @@ def test_attach_to_dialog():
     program = Path("/usr/bin/session-dialog")
     for mode, attached in ((0o755, True), (0o711, False)):
         program.unlink()
-        shutil.copy("/test/bin/session-dialog", program)
+        shutil.copy("/test/new/session-dialog", program)
         program.chmod(mode)
         argv = ["systemctl", "restart", VICTIM]
         threading.Thread(target=ask_shell, args=["session", *argv], daemon=True).start()
@@ -770,6 +777,8 @@ def test_networkmanager(name):
 
 
 def test():
+    from dialogs import test_real_dialogs
+
     start_sessions()
     root("systemctl", "start", VICTIM)
     root("systemctl", "restart", "polkit.service")
@@ -800,6 +809,7 @@ def test():
     expect_clients("rolled back after keep")
     test_failures_of_the_switch()
     test_deploy()
+    test_real_dialogs()
     print("all switch tests passed")
 
 
