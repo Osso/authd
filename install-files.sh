@@ -16,4 +16,4 @@ install -Dm644 authd-polkit-agent.service "$root/usr/lib/systemd/user/authd-polk
 install -Dm755 polkit-authority/polkit-switch "$root/usr/lib/authd/polkit-switch"
 install -Dm644 polkit-authority/polkit-authd.conf "$root/usr/lib/authd/polkit-authd.conf"
 install -Dm644 authd-pkexec.hook "$root/usr/share/libalpm/hooks/authd-pkexec.hook"
-install -dm755 "$root/etc/authd/policies.d"
+mkdir -p "$root/etc/authd/policies.d"

@@ -46,7 +46,7 @@ echo "$name $*" >> /run/test/calls
 [ "$(wc -l < /run/test/calls)" = "$(cat /run/test/fail-at)" ] && exit 1
 PATH=/usr/bin exec "/usr/bin/$name" "$@"
 """
-FAILING_NAMES = "busctl cp id install ln rm setpriv systemctl systemd-run".split()
+FAILING_NAMES = "busctl cp find id install ln mkdir rm setpriv systemctl systemd-run timeout".split()
 BUILT = "authd authctl authd-polkit-agent authd-polkitd pkexec authsudo".split()
 PROJECT_FILES = [
     "install-files.sh", "deploy-root.sh", "authd.service", "authd-polkit-agent.service",
@@ -627,25 +627,82 @@ def test_failures_of_the_switch():
     stock()
 
 
+SILENT_AUTHD = """#!/usr/bin/python3
+import socket, time
+s = socket.socket(socket.AF_UNIX); s.bind("/run/authd.sock"); s.listen()
+time.sleep(1000)
+"""
+
+
+def installed_files():
+    """Type, mode, owner and content of each file that a deployment can change."""
+    names = [f"/usr/bin/{name}" for name in (*BUILT[:-2], "authd-pkexec", "authsudo", "pkexec")]
+    names += ["/usr/lib/systemd/system/authd.service", "/usr/lib/authd/polkit-switch",
+              "/usr/lib/systemd/user/authd-polkit-agent.service",
+              "/usr/lib/authd/polkit-authd.conf", "/usr/share/libalpm/hooks/authd-pkexec.hook"]
+    found = {}
+    for path in map(Path, names):
+        if path.is_symlink():
+            found[path] = os.readlink(path)
+        elif path.exists():
+            status = path.stat()
+            found[path] = (status.st_mode, status.st_uid, path.read_bytes())
+    return found
+
+
 def test_deploy():
     script = "/test/project/deploy-root.sh"
     authsudo = ["authsudo", "/usr/bin/id", "-u"]
+    build = Path("/test/project/target/release/authd")
+    authd = build.read_bytes()
+
+    def older_files():
+        """Files of an older installation: another content, mode and link, and two not there."""
+        root("ln", "-sfn", "/usr/bin/true", "/usr/bin/pkexec")
+        write_program(Path("/usr/lib/authd/polkit-switch"), "#!/bin/sh\n")
+        Path("/usr/lib/authd/polkit-switch").chmod(0o700)
+        Path("/usr/lib/authd/polkit-authd.conf").unlink(missing_ok=True)
+        Path("/usr/share/libalpm/hooks/authd-pkexec.hook").unlink(missing_ok=True)
+        before.update(files=installed_files())
 
     def check(code, case):
         assert ask_shell("session", *authsudo) == [0, "0\n"], f"{case}\nexit={code}"
+        assert (installed_files() == before["files"]) == (code != 0), f"{case}\nexit={code}"
 
+    def deploy_broken(program):
+        older_files()
+        write_program(build, program)
+        root("systemctl", "reset-failed")
+        started = time.monotonic()
+        done = subprocess.run([script], capture_output=True, text=True, timeout=60)
+        assert done.returncode != 0
+        return done.stderr, time.monotonic() - started
+
+    before = {}
     Path("/run/test/answer").write_text("0")
-    fail_each_call("deploy", lambda: None, [script], check)
-    build = Path("/test/project/target/release/authd")
-    saved, installed = build.read_bytes(), Path("/usr/bin/authd").read_bytes()
-    write_program(build, "#!/bin/sh\nexit 1\n")
-    root("systemctl", "reset-failed")
-    root(script, ok=False)
-    assert Path("/usr/bin/authd").read_bytes() == installed
-    check(1, "broken authd")
-    build.write_bytes(saved)
+    fail_each_call("deploy", older_files, [script], check)
+    for name, program in (("ends", "#!/bin/sh\nexit 1\n"), ("gives no answer", SILENT_AUTHD)):
+        message, seconds = deploy_broken(program)
+        check(1, message)
+        assert "the previous authd runs again and answers" in message, message
+        print(f"ok  deploy: an authd that {name} is replaced by the previous one, {seconds:.0f} s")
     assert Path("/usr/lib/authd/previous").stat().st_mode & 0o777 == 0o700
-    print("ok  deploy: a broken authd is replaced by the previous one")
+
+    # The previous authd cannot start either.
+    block = Path("/run/systemd/system/authd.service.d/block.conf")
+    block.parent.mkdir(parents=True)
+    block.write_text("[Service]\nExecStartPre=/usr/bin/false\n")
+    message, _ = deploy_broken("#!/bin/sh\nexit 1\n")
+    assert "runs again" not in message, message
+    state = re.search("^authd.service: (.+)$", message, re.M)[1]
+    assert state in ("activating", "failed", "inactive"), message
+    block.unlink()
+    commands = [line for line in message.splitlines() if line.startswith("  ")]
+    assert "authd answers" in root("sh", "-ec", "\n".join(commands)), message
+    check(1, message)
+    print(f"ok  deploy: reports authd {state}; the printed commands start the previous authd")
+    build.write_bytes(authd)
+    root(script)
 
 
 def flood(connections):

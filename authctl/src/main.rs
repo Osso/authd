@@ -5,7 +5,7 @@
 
 use authd_protocol::{AuthRequest, collect_wayland_env};
 #[cfg(not(coverage))]
-use authd_protocol::{AuthResponse, DaemonRequest, SOCKET_PATH};
+use authd_protocol::{AuthResponse, DaemonRequest, PiGrantAction, PiGrantReply, SOCKET_PATH};
 #[cfg(not(coverage))]
 use peercred_ipc::Client;
 #[cfg(not(coverage))]
@@ -37,6 +37,7 @@ fn print_help() {
     eprintln!("Options:");
     eprintln!("  -h, --help     Show this help");
     eprintln!("  -V, --version  Show version");
+    eprintln!("      --check    Succeed when authd answers. Shows no dialog");
 }
 
 #[cfg(not(coverage))]
@@ -60,7 +61,18 @@ fn handle_meta_args(args: &[String]) {
             println!("authctl {}", env!("CARGO_PKG_VERSION"));
             process::exit(0);
         }
+        Some("--check") => check_daemon(),
         _ => {}
+    }
+}
+
+/// Ask for a grant list, which authd refuses to this program without a policy check or a dialog.
+#[cfg(not(coverage))]
+fn check_daemon() -> ! {
+    let request = DaemonRequest::PiGrant(String::new(), PiGrantAction::List);
+    match Client::call::<_, _, PiGrantReply>(SOCKET_PATH, &request) {
+        Ok(_) => process::exit(0),
+        Err(error) => exit_with_error(&error.to_string()),
     }
 }
 
