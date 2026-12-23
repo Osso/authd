@@ -15,12 +15,15 @@ fn state(session: &str) -> TempDir {
 
 #[test]
 fn the_screen_session_needs_the_right_user_and_a_controller() {
-    let read = |session| screen_session(state(session).path(), 1000);
+    let read_as = |uid, session| screen_session(state(session).path(), uid);
+    let read = |session| read_as(1000, session);
     let expected = ScreenSession {
         id: "4".into(),
         controller: ":1.64".into(),
     };
-    assert_eq!(read("UID=1000\nCONTROLLER=:1.64\n"), Ok(expected));
+    assert_eq!(read("UID=1000\nCONTROLLER=:1.64\n").as_ref(), Ok(&expected));
+    assert_eq!(read_as(0, "UID=1000\nCONTROLLER=:1.64\n"), Ok(expected));
+    assert!(read_as(0, "UID=1000\n").is_err());
     assert!(read("UID=1000\n").is_err());
     assert!(read("UID=1000\nCONTROLLER=\n").is_err());
     assert!(read("UID=900\nCONTROLLER=:1.64\n").is_err());

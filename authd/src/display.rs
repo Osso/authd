@@ -29,6 +29,8 @@ struct ScreenSession {
 }
 
 /// Connects to the display in `env`, if it is the screen of this user.
+///
+/// Root may ask on the screen of each user: authsudo is setuid, and Config Guard is a service.
 pub async fn connect(uid: u32, env: &HashMap<String, String>) -> Result<Display, String> {
     let session = screen_session(Path::new(LOGIND_STATE), uid)?;
     let compositor = bus_credentials(&session.controller).await?;
@@ -43,7 +45,7 @@ fn screen_session(state: &Path, uid: u32) -> Result<ScreenSession, String> {
     let id = read_value(&state.join("seats/seat0"), "ACTIVE")?;
     let file = state.join("sessions").join(&id);
     let owner = read_value(&file, "UID")?;
-    if owner != uid.to_string() {
+    if uid != 0 && owner != uid.to_string() {
         return Err(format!("the screen shows a session of uid {owner}"));
     }
     let controller = read_value(&file, "CONTROLLER")?;
