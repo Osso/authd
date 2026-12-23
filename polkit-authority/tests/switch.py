@@ -210,8 +210,9 @@ def run_shell(path):
 
 
 def accept_all(display):
+    connections = []
     while True:
-        display.accept()[0].close()
+        connections.append(display.accept()[0])
 
 
 def control_session(method, *arguments):
@@ -460,6 +461,7 @@ def test_display():
     expect("no session controller", "session", authsudo, "confirm", False, 0)
     with other_compositor(TAKE=1):
         expect("another session controller", "session", authsudo, "confirm", False, 0)
+    wait_until(lambda: "CONTROLLER" not in Path("/run/systemd/sessions/c1").read_text())
     ask_shell("session", "TakeControl", False)
     expect("display of the screen again", "session", restart, "confirm", True, 1)
 
@@ -483,7 +485,7 @@ def test_attach_to_dialog():
         program.unlink()
         shutil.copy("/test/bin/session-dialog", program)
         program.chmod(mode)
-        argv = ["authsudo", "/usr/bin/id", "-u"]
+        argv = ["systemctl", "restart", VICTIM]
         threading.Thread(target=ask_shell, args=["session", *argv], daemon=True).start()
         find = ["pgrep", "-x", "session-dialog"]
         wait_until(lambda: subprocess.run(find, stdout=subprocess.DEVNULL).returncode == 0)
@@ -679,7 +681,8 @@ def measure_flood(name):
             wait_until(lambda: Path("/run/test/dialogs").read_text())
             time.sleep(1)
         begin = time.monotonic()
-        assert ask_shell("session", "authsudo", "/usr/bin/id", "-u")[0] == 1
+        _, output = ask_shell("session", "authsudo", "/usr/bin/id", "-u")
+        assert "confirmation declined" in output, output
         print(f"flood {name}: connections={connections} "
               f"authsudo answered after {time.monotonic() - begin:.1f} s")
         ask_shell("session", "pkill", "-f", "--", "--flood")
