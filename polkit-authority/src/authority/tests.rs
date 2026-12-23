@@ -47,6 +47,7 @@ fn subject(uid: u32) -> Subject {
     Subject {
         uid,
         uid_verified: true,
+        in_admin_group: is_admin(uid),
         process: Some(Arc::new(Process::from_pidfd(pidfd, uid).unwrap())),
         bus_name: None,
     }

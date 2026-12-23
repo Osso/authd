@@ -7,6 +7,7 @@ use crate::authority::{
 };
 use crate::grants::{Grant, LIFETIME};
 use crate::process::{Process, real_uid};
+use crate::rules::{has_admin_group, is_admin};
 use crate::session::Session;
 use authd_protocol::{DaemonRequest, PolkitAnswer, PolkitQuestion, SOCKET_PATH};
 use peercred_ipc::Client;
@@ -81,7 +82,7 @@ impl Service {
         subject: RawSubject,
         mut details: Details,
     ) -> Result<Reply, Error> {
-        let (caller_uid, _) = self.identify(&request.caller).await?;
+        let caller_uid = self.identify(&request.caller).await?.uid;
         let subject = self.resolve(subject).await?;
         let actions = self.authority.actions();
         let question = Question {
@@ -149,8 +150,8 @@ impl Service {
         self.bus.name_has_owner(name).await.unwrap_or(false)
     }
 
-    /// The uid and process of a bus name, as the bus recorded them at connection time.
-    async fn identify(&self, name: &str) -> Result<(u32, Option<Process>), Error> {
+    /// The owner of a bus name, as the bus recorded it at connection time.
+    async fn identify(&self, name: &str) -> Result<Subject, Error> {
         let bus_name = BusName::try_from(name).map_err(|error| failed(&error))?;
         let credentials = self
             .bus
@@ -164,7 +165,17 @@ impl Service {
             .process_fd()
             .and_then(|fd| fd.as_fd().try_clone_to_owned().ok())
             .and_then(|fd| Process::from_pidfd(fd, uid).ok());
-        Ok((uid, process))
+        let in_admin_group = match credentials.unix_group_ids() {
+            Some(gids) => has_admin_group(gids),
+            None => is_admin(uid),
+        };
+        Ok(Subject {
+            uid,
+            uid_verified: true,
+            in_admin_group,
+            process: process.map(Arc::new),
+            bus_name: Some(name.to_string()),
+        })
     }
 
     async fn resolve(&self, (kind, fields): RawSubject) -> Result<Subject, Error> {
@@ -175,13 +186,7 @@ impl Service {
                     let reason = format!("`{name}' is not a valid unique name");
                     return Err(Error::Failed(reason));
                 }
-                let (uid, process) = self.identify(&name).await?;
-                Ok(Subject {
-                    uid,
-                    uid_verified: true,
-                    process: process.map(Arc::new),
-                    bus_name: Some(name),
-                })
+                self.identify(&name).await
             }
             "unix-process" => resolve_process(&fields),
             _ => Err(Error::Failed(format!("Unknown subject of kind `{kind}'"))),
@@ -313,6 +318,7 @@ fn resolve_process(fields: &HashMap<String, OwnedValue>) -> Result<Subject, Erro
     Ok(Subject {
         uid: process.uid(),
         uid_verified: process.uid() == current_uid,
+        in_admin_group: is_admin(process.uid()),
         process: Some(Arc::new(process)),
         bus_name: None,
     })

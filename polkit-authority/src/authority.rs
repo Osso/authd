@@ -3,7 +3,7 @@
 use crate::actions::{Action, ActionPool, Actions, Implicit};
 use crate::grants::{Grant, Grants};
 use crate::process::Process;
-use crate::rules::{implicit_authorization, is_admin};
+use crate::rules::{is_admin, rule_allows, session_default};
 use crate::session::{Session, session_of_cgroup};
 use authd_policy::username_from_uid;
 use std::collections::HashMap;
@@ -21,6 +21,8 @@ pub struct Subject {
     pub uid: u32,
     /// The client's claim about the uid was true when it was checked.
     pub uid_verified: bool,
+    /// From the bus credentials of the process, else from the group database.
+    pub in_admin_group: bool,
     /// Absent when a bus name has no live process.
     pub process: Option<Arc<Process>>,
     pub bus_name: Option<String>,
@@ -97,8 +99,12 @@ impl Authority {
     }
 
     fn judge(&self, action: &Action, question: &Question, details: &mut Details) -> Verdict {
-        let implicit =
-            implicit_authorization(action, question.subject.uid, question.session.as_ref());
+        let session = question.session.as_ref();
+        if rule_allows(&action.id, question.subject, session) {
+            details.insert("polkit.result".into(), Implicit::Yes.name().into());
+            return Verdict::Authorized;
+        }
+        let implicit = session_default(action, session);
         if implicit == Implicit::Yes {
             return Verdict::Authorized;
         }
@@ -112,12 +118,24 @@ impl Authority {
         }
     }
 
-    /// Whether another authorized action implies this one. Only one level, as in stock.
+    /// Whether another authorized action implies this one. Only one level, as in stock. Without
+    /// one, the details of the refused challenges stay in the reply, also as in stock.
     fn is_implied(&self, actions: &Actions, question: &Question, details: &mut Details) -> bool {
-        actions
+        let mut challenges = Vec::new();
+        for action in actions
             .values()
             .filter(|action| action.implies.iter().any(|id| id == question.action_id))
-            .any(|action| self.judge(action, question, details) == Verdict::Authorized)
+        {
+            match self.judge(action, question, details) {
+                Verdict::Authorized => return true,
+                Verdict::Challenge(implicit) => challenges.push(implicit),
+                Verdict::Refused => {}
+            }
+        }
+        for implicit in challenges {
+            describe_challenge(implicit, details);
+        }
+        false
     }
 
     fn find_grant(&self, action_id: &str, question: &Question) -> Option<String> {

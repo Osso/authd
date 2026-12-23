@@ -271,6 +271,11 @@ pub fn username_from_uid(uid: u32) -> Option<String> {
     users::get_user_by_uid(uid).map(|u| u.name().to_string_lossy().into_owned())
 }
 
+/// Whether the credentials of a process contain the group.
+pub fn has_group(gids: &[u32], group_name: &str) -> bool {
+    users::get_group_by_name(group_name).is_some_and(|group| gids.contains(&group.gid()))
+}
+
 pub fn user_in_group(uid: u32, group_name: &str) -> bool {
     let Some(user) = users::get_user_by_uid(uid) else {
         return false;
