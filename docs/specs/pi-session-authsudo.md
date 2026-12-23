@@ -28,7 +28,7 @@ Pi Desktop asks for confirmation of authsudo calls from an attested Pi session. 
 
 ## Known limits
 
-- The pi server and Pi Desktop run as the user. A process of the same user that replaces `pi_binary` and runs its own `server` can answer the question; this is the Secrets Broker's trust model too. The session-lock dialog, which a user process cannot answer, remains for non-Pi callers.
+- The pi server and Pi Desktop run as the user. A process of the same user that replaces `pi_binary` and runs its own `server` can answer the question; this is the Secrets Broker's trust model too. The session-lock dialog remains for non-Pi callers. A user process can answer it too; see [the limits](dialog-display.md#known-limits).
 
 ## Implementation inventory
 

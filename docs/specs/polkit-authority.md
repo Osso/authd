@@ -84,7 +84,7 @@ The rules are a small table in the code. A new `.rules` file has no effect. The 
 | Crash, hang or memory growth | stops authsudo, Pi grants and Config Guard questions | stops polkit answers only. systemd starts it again |
 | Damage after a takeover | root | all polkit actions, the same as stock polkitd |
 | Data that it needs | all available | all available: bus credentials, `/proc`, `/run/systemd/sessions`, `/run/systemd/users`, group database |
-| Memory | saves two processes, about 17 MB RSS today | saves two processes and adds one. In the container test: polkitd 11.6 MB and agent 6.0 MB before, authd-polkitd 8.2 MB after |
+| Memory | saves two processes, about 17 MB RSS today | saves two processes and adds one. In the container test: polkitd 11.6 MB and agent 6.0 MB before, authd-polkitd 5.8 to 8.2 MB after |
 | D-Bus policy and activation | needs a new bus policy for root | the stock policy already lets `polkitd` own the name |
 
 **Choice: the separate process.** authd is the only path to root on this machine, and it must not depend on a public bus parser. The cost is one small process.
@@ -94,7 +94,7 @@ The rules are a small table in the code. A new `.rules` file has no effect. The 
 1. A daemon calls `CheckAuthorization`. The bus supplies the sender's uid and process descriptor.
 2. `authd-polkitd` applies the stock decision order: caller check, action, root, session, rules, temporary authorization, `imply`, then challenge.
 3. If a dialog is needed and permitted, it sends the uid, the session, the action and the message to `/run/authd.sock`.
-4. authd accepts this request only from the main program of `polkit.service`: the kernel peer credentials must give the uid of `polkitd`, the program must be `/usr/bin/authd-polkitd`, and the process must be in the cgroup of the service. Only systemd can put a process there. It reads the display variables from the user manager of that uid with a child process that runs as that uid. It shows the same session-lock dialog as today.
+4. authd accepts this request only from the main program of `polkit.service`: the kernel peer credentials must give the uid of `polkitd`, the program must be `/usr/bin/authd-polkitd`, and the process must be in the cgroup of the service. Only systemd can put a process there. It reads the display variables from the user manager of that uid with a child process that runs as that uid. It shows the session-lock dialog on the [screen of the user](dialog-display.md).
 5. `authd-polkitd` checks that the subject and the caller still exist, stores a temporary authorization if the action permits it, and answers.
 
 There is no fallback to the stock polkitd.
@@ -105,11 +105,13 @@ A drop-in for the stock `polkit.service` replaces `ExecStart`. The unit name, th
 
 `/usr/lib/authd/polkit-switch` has three commands:
 
-- `trial USER`: puts the drop-in in `/run`, stops the agent and checks the new service. It goes back at once if the service does not start. A timer goes back after 10 minutes, and a reboot also goes back.
-- `keep USER`: puts the drop-in in `/etc`, stops the timer and disables the agent.
-- `rollback USER`: removes the drop-in, starts the stock polkitd and enables the agent.
+- `trial USER`: puts the drop-in in `/run`, stops the agent and checks the new service. It goes back at once if the service does not start. A timer goes back after 10 minutes and repeats until the rollback succeeds. A reboot also goes back.
+- `keep USER`: puts the drop-in in `/etc`, and stops the timer.
+- `rollback USER`: removes the drop-in, and starts the stock polkitd and the agent.
 
-authsudo does not use polkit, so it is available in each state.
+After a failure the exit code is not 0, and one of two complete setups runs: stock polkitd with the agent, or authd-polkitd with the timer. The agent unit has a condition on the drop-in files, so it cannot start next to authd-polkitd, also at a login.
+
+authsudo does not use polkit, so it is available in each state. `deploy-root.sh` saves the installed files in `/usr/lib/authd/previous` and restores them after each failure.
 
 ## What it must do
 
@@ -126,11 +128,14 @@ authsudo does not use polkit, so it is available in each state.
 - [x] Make it unusable when the process or its session ends, and check that the administrator is still in `wheel`.
 - [x] Do not store or return an approval after the caller has disconnected or cancelled.
 - [x] Continue to answer other requests while a dialog is open.
+- [x] Send `Changed` when a policy file changes (sessions flag 0) and when a session ends (sessions flag 1), as stock does. NetworkManager then tells its clients to read their permissions again.
+- [x] Have one polkit question at a time in the dialog queue of authd, so many questions cannot delay authsudo by more than one dialog.
 - [x] Refuse the dialog request in authd from each process other than the main program of `polkit.service`, also with the uid of `polkitd`.
 
 ## Differences from stock
 
 - A user without a local graphical session gets the challenge in all cases. Stock can ask for a password in an SSH terminal through `pkttyagent`. authd has no password model.
+- A policy directory that does not exist at the start is not watched. After its creation, restart `polkit.service`.
 - The removed interface parts give `UnknownMethod`.
 - A new `.rules` file is ignored.
 - A temporary authorization is not usable after its session ends. Stock can still accept it.
@@ -142,7 +147,7 @@ authsudo does not use polkit, so it is available in each state.
 
 - `polkit-authority/src/actions.rs`: the `.policy` files. `session.rs` and `process.rs`: the state of the subject.
 - `polkit-authority/src/rules.rs`: the rule table. `grants.rs`: temporary authorizations.
-- `polkit-authority/src/authority.rs`: the decision. `bus.rs`: the D-Bus interface and the question to authd.
+- `polkit-authority/src/authority.rs`: the decision. `watch.rs`: the `Changed` signal. `bus.rs`: the D-Bus interface and the question to authd.
 - `authd/src/polkit.rs`: the check of the asking process, and the dialog.
 - `polkit-authority/polkit-switch`, `polkit-authority/polkit-authd.conf`: the switch.
 
@@ -150,7 +155,9 @@ authsudo does not use polkit, so it is available in each state.
 
 - `polkit-authority/src/authority/tests.rs` and the unit tests in each module: caller rights, sessions, expiry, cancellation, failures.
 - `authd/src/polkit.rs`: refused peers and untrusted text.
-- `polkit-authority/tests/parity.py`: 292 actions, 14 places and three subject kinds against the stock polkitd. 22,297 cases, no unexpected difference on 2026-12-23. It fails if a stock rule file changes.
-- `polkit-authority/tests/switch.py`: trial, keep, manual, timed and automatic rollback, activation by the bus, a crash, a stopped authd, a question from another process, and `systemctl`, `busctl`, `systemd-run`, `loginctl`, `hostnamectl` below a real systemd.
+- `polkit-authority/tests/parity.py`: 292 actions, 16 places and three subject kinds against the stock polkitd, with the owners `systemd-resolve` and `pcscd` as callers, and the `Changed` signal. 25,444 cases, no unexpected difference on 2026-12-23. It fails if a process gives no reply or a stock rule file changes.
+- `polkit-authority/tests/switch.py`: trial, keep, manual, timed and automatic rollback, a failure of each call in the switch and in the deploy, NetworkManager, 200 questions at the same time, activation by the bus, a crash, a stopped authd, a question from another process, and `systemctl`, `busctl`, `systemd-run`, `loginctl`, `hostnamectl` below a real systemd.
+
+Time from authsudo to its answer while 200 polkit questions are open, with dialogs that end after 0.2 s: 14 to 24 s with the stock polkitd and the agent, 0.2 to 0.3 s with authd-polkitd.
 
 Not tested: the real `session-dialog` on the live Wayland session through this path, and a wait of the real 300 seconds.
