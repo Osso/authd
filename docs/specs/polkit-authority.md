@@ -128,7 +128,7 @@ authsudo does not use polkit, so it is available in each state. `deploy-root.sh`
 - [x] Make it unusable when the process or its session ends, and check that the administrator is still in `wheel`.
 - [x] Do not store or return an approval after the caller has disconnected or cancelled.
 - [x] Continue to answer other requests while a dialog is open.
-- [x] Send `Changed` when a policy file changes (sessions flag 0) and when a session ends (sessions flag 1), as stock does. NetworkManager then tells its clients to read their permissions again.
+- [x] Send `Changed` when a policy file changes (sessions flag 0) and when a session changes or ends (sessions flag 1), as stock does. NetworkManager then tells its clients to read their permissions again.
 - [x] Have one polkit question at a time in the dialog queue of authd, so many questions cannot delay authsudo by more than one dialog.
 - [x] Refuse the dialog request in authd from each process other than the main program of `polkit.service`, also with the uid of `polkitd`.
 
