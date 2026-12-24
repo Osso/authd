@@ -157,7 +157,7 @@ Both Python tests run in private namespaces and do not change the host.
 
 ## Verified deployment state
 
-`aso`, 2026-12-23: authd and authsudo `cd16a21` with session-dialog `c55e924`. `authd-polkitd` is the permanent polkit authority since 19:41 CST. On the real screen, confirm and decline worked for authsudo and for a systemd action through polkit. `authsudo <command> --version` shows the dialog. Not tested yet: a boot with `authd-polkitd`.
+`aso`, 2026-12-23: the merge `bd7d5e3` with session-dialog `c55e924`. `authd-polkitd` is the permanent polkit authority since 19:41 CST. On the real screen, confirm and decline worked for authsudo and for a systemd action through polkit. `authsudo <command> --version` shows the dialog. Not tested yet: a boot with `authd-polkitd`.
 
 ## Policy Configuration
 
