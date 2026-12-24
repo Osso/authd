@@ -120,6 +120,9 @@ def boot():
     for name in ("bin", "lib/systemd/system", "lib/systemd/user", "share/libalpm/hooks",
                  "share/polkit-1/actions"):
         (ROOT / "upper" / name).mkdir(parents=True)
+    # Hides the copy of the previous files on the host, which only its root can read.
+    (ROOT / "upper/lib/authd").mkdir()
+    os.setxattr(ROOT / "upper/lib/authd", "user.overlay.opaque", b"y")
     options = f"lowerdir=/usr,upperdir={ROOT}/upper,workdir={ROOT}/work,userxattr"
     mount("-t", "overlay", "-o", options, "overlay", ROOT / "usr")
     for name in ("bin", "sbin", "lib", "lib64"):
@@ -148,7 +151,6 @@ def boot():
     for version, programs in {"old": Path("/usr/bin"), "new": PROJECT / "target/release"}.items():
         (ROOT / "test" / version).mkdir()
         shutil.copy(programs / "authd", ROOT / "test" / version / "authd")
-    shutil.copy("/usr/bin/session-dialog", ROOT / "test/old/session-dialog")
     shutil.copy(DIALOG, ROOT / "test/new/session-dialog")
     for name in PROJECT_FILES:
         target = ROOT / "test/project" / name

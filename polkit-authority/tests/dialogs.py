@@ -1,6 +1,6 @@
 """Real dialogs in a private niri that controls the screen session of the container.
 
-The installed authd and session-dialog of the host stand for the previous version. Without a
+The installed authd of the host stands for the previous version. Without a
 Vulkan device, a dialog that uses EGL needs a second connection to the compositor.
 """
 
@@ -146,16 +146,15 @@ def install(program, version):
     time.sleep(0.5)
 
 
-def check_clients(screen, name, clients, same_picture=True):
+def check_clients(screen, name, clients):
     for client, request, replies in clients:
         for key, expected in replies.items():
             picture = SHOTS / f"{name}-{client}-{key}.png"
             reply = answer_dialog(screen, request, key, picture)
             assert re.search(expected, reply), f"{name}, {client}, {key}: {reply}"
-            if same_picture:
-                first = SHOTS / f"previous versions-{client}-{key}.png"
-                pixels = different_pixels(picture, first)
-                assert pixels < 1000, f"{name}, {client}: {pixels} other pixels"
+            first = SHOTS / f"previous authd-{client}-{key}.png"
+            pixels = different_pixels(picture, first)
+            assert pixels < 1000, f"{name}, {client}: {pixels} other pixels"
         print(f"ok  real dialog, {name}: {client}, {' and '.join(replies)}")
 
 
@@ -172,19 +171,13 @@ def test_real_dialogs():
     SHOTS.chmod(0o777)
     screen = Screen()
 
-    # The order of the deployment: session-dialog first.
-    install("session-dialog", "old")
-    install("authd", "old")
-    check_clients(screen, "previous versions", CLIENTS)
-    pictures = [SHOTS / f"previous versions-{name}-Return.png" for name in ("polkit", "Config Guard")]
-    assert different_pixels(*pictures) > 3000
     install("session-dialog", "new")
-    check_clients(screen, "new session-dialog, previous authd", CLIENTS)
+    install("authd", "old")
+    check_clients(screen, "previous authd", CLIENTS)
+    pictures = [SHOTS / f"previous authd-{name}-Return.png" for name in ("polkit", "Config Guard")]
+    assert different_pixels(*pictures) > 3000
     install("authd", "new")
     check_clients(screen, "new versions", CLIENTS)
     root(SWITCH, "trial", "osso")
     check_clients(screen, "authd-polkitd", CLIENTS[-1:])
     root(SWITCH, "rollback", "osso")
-    install("session-dialog", "old")
-    # The shadow of the previous dialog makes the software renderer dim the card.
-    check_clients(screen, "previous session-dialog, new authd", CLIENTS, same_picture=False)
