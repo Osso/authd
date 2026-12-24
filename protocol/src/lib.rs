@@ -89,6 +89,8 @@ pub enum DaemonRequest {
     PiGrant(String, PiGrantAction),
     /// `authd-polkitd` only: confirm a polkit action in the user's session.
     PolkitConfirm(PolkitQuestion),
+    /// Require an active local Pi session and approval on headless hosts.
+    PiConfirm,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

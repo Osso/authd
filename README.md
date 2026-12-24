@@ -83,7 +83,11 @@ The choice prompt requires a `session-dialog` binary that supports the typed sel
 
 ## Pi session approval for authsudo
 
-With `/etc/authd/pi-sessions.toml` (see `etc/authd/pi-sessions.toml.example`), Pi Desktop prompts for authsudo calls that need confirmation from an attested Pi session without a valid grant. The choices are Allow once, Allow for this pi session, and Deny. Callers that Pi does not attest keep the session-lock dialog.
+On `agent-server`, `deploy.sh` installs only the daemon, its system service, `authsudo`, and the execution-host configuration in `etc/authd/agent-server.toml`. It leaves desktop authentication components and policy files alone.
+
+With `/etc/authd/pi-sessions.toml` (see `etc/authd/pi-sessions.toml.example`), Pi Desktop prompts when a call that requires confirmation comes from an attested Pi session without a valid grant. The choices are `Allow once`, `Allow for this pi session`, and `Deny`. Desktop hosts keep the session-lock dialog for confirmation calls that Pi does not attest.
+
+The `agent-server` policy requires both immediate and confirmation decisions to go through `PiConfirm`. A policy-permitted call can run only if Pi verifies that the caller belongs to an active local Pi session tree and the call has a valid session grant or receives approval in Pi Desktop. An explicit `unknown` result, any classification error, or a Pi outage denies the call. Foreign roots are denied without a prompt. There is no session-lock or immediate-execution fallback. For SSH administration on `agent-server`, use password-based `sudo`, not `authsudo`.
 
 A session grant covers policy-permitted calls in the whole tree. Authd saves the grant for the attested root generation, so it survives restarts in that generation. Archiving the root invalidates saved grants and prevents pending session approvals from granting access after restore. The restored tree needs fresh approval. See [docs/specs/pi-session-authsudo.md](docs/specs/pi-session-authsudo.md).
 
@@ -121,7 +125,7 @@ Use the repository deployment script:
 ./deploy.sh
 ```
 
-The script builds with `--locked`, installs the files from `install-files.sh`, and restarts `authd.service`. The new authd must answer within 10 seconds (`authctl --check`, without a dialog). If a step after the build fails, the script restores the previous files from `/usr/lib/authd/previous` and starts the previous authd, so authsudo stays available. If the previous authd does not answer either, the script prints the recovery commands. Keep a root shell open for them, because authsudo does not work then. It restarts `polkit.service` when that unit runs `authd-polkitd`, because authd refuses questions from a replaced binary. It restarts `authd-polkit-agent.service` only when that unit is enabled or active. With `DESTDIR`, the script only installs below that directory. Install the separate `session-dialog` project first. It must already have installed `/usr/bin/session-dialog`, with mode 0711. A build needs its commit `c55e924`.
+On desktop hosts, the script builds with `--locked`, installs the files from `install-files.sh`, and restarts `authd.service`. The new authd must answer within 10 seconds (`authctl --check`, without a dialog). If a step after the build fails, the script restores the previous files from `/usr/lib/authd/previous` and starts the previous authd, so authsudo stays available. If the previous authd does not answer either, the script prints the recovery commands. Keep a root shell open for them, because authsudo does not work then. It restarts `polkit.service` when that unit runs `authd-polkitd`, because authd refuses questions from a replaced binary. It restarts `authd-polkit-agent.service` only when that unit is enabled or active. With `DESTDIR`, the script only installs below that directory. Install the separate `session-dialog` project first. It must already have installed `/usr/bin/session-dialog`, with mode 0711. A build needs its commit `c55e924`.
 
 `deploy.sh` does not change which polkit authority runs.
 
@@ -153,7 +157,7 @@ Both Python tests run in private namespaces and do not change the host.
 
 ## Verified deployment state
 
-Deployment completed on 2026-08-29 from refusal-provenance behavior commit `2122c4e` and deployment-script commit `7a7e63a`. Provisioning commit `286ae8c` removed the Niri autostart entry and the two prior transient Niri-launched agent scopes were stopped. Installed `/usr/bin/authd` and `target/release/authd` SHA-256 match `871f29f60f811ff459fbde7e6b8d581d2223b2342c28bd7908c15ccc5dd5bf8c`. `authd.service` is active with `MainPID=1223683`, `NRestarts=0`, and `Result=success`; it restarted at `2026-08-29 03:28:24 CDT`. `./run-tests.sh` passed 82 tests at `2122c4e`, followed by a successful workspace check. `authd-polkit-agent.service` is enabled and active with exactly one agent process under the service (`MainPID=1317941`), `NRestarts=0`, and `Result=success`.
+`aso`, 2026-12-23: authd and authsudo `cd16a21` with session-dialog `c55e924`. `authd-polkitd` is the permanent polkit authority since 19:41 CST. On the real screen, confirm and decline worked for authsudo and for a systemd action through polkit. `authsudo <command> --version` shows the dialog. Not tested yet: a boot with `authd-polkitd`.
 
 ## Policy Configuration
 
@@ -180,12 +184,12 @@ auth = "none"
 
 | Value      | GUI (authctl)                    | CLI (authsudo)                   |
 |------------|----------------------------------|----------------------------------|
-| `none`     | Run immediately                  | Run immediately                  |
-| `confirm`  | Show dialog (default)            | Ask through Pi Desktop for an attested session, otherwise use the session-lock dialog |
-| `password` | Error: use authsudo              | Prompt for password via PAM      |
+| `none`     | Run immediately                  | Run immediately on desktops. On `agent-server`, require `PiConfirm` with an active local Pi session and a grant or approval. |
+| `confirm`  | Show dialog (default)            | On desktops, use Pi Desktop for attested sessions or the lock dialog otherwise. On `agent-server`, require `PiConfirm` as for `none`. |
+| `password` | Error: use authsudo              | Same as `confirm` |
 | `deny`     | Reject                           | Reject                           |
 
-**Note:** Password authentication is only supported via `authsudo` in a terminal. The GUI flow intentionally doesn't support password entry.
+Password-based `sudo` is separate from these rules.
 
 ### Matching Rules
 
@@ -197,7 +201,7 @@ auth = "none"
 
 The `allow_callers` field works like `allow_users` and `allow_groups` - it authorizes which binaries can run the target. The caller is identified via `/proc/<pid>/exe`.
 
-To allow Claude to run commands without confirmation, use `allow_callers` with `auth = "none"`.
+On desktop hosts, `allow_callers` with `auth = "none"` lets a matching caller run without confirmation. On `agent-server`, it does not bypass `PiConfirm`.
 
 ## Installation
 
@@ -210,7 +214,7 @@ makepkg -si
 
 ### Manual
 
-The canonical deployment path is `./deploy.sh`; it also restarts both authd services. For manual installation:
+Use `./deploy.sh` for the host-specific installation described above. For manual desktop installation:
 
 ```bash
 cargo build --release
@@ -262,9 +266,9 @@ ln -sf /usr/bin/authd-pkexec /usr/bin/pkexec
 
 ## Example Policies
 
-### Allow the wheel group without confirmation
+### Allow the wheel group without confirmation on desktop hosts
 
-This example skips confirmation, including Pi Desktop approval. On `aso`, use `auth = "confirm"` instead.
+On desktop hosts, this example skips confirmation. On `aso`, use `auth = "confirm"` instead. On `agent-server`, this example does not bypass `PiConfirm`.
 
 ```toml
 # /etc/authd/policies.d/wheel.toml
@@ -299,7 +303,7 @@ allow_groups = ["wheel"]
 auth = "deny"
 ```
 
-### Allow Claude Code to run commands without prompts
+### Allow Claude Code to run commands without prompts on desktop hosts
 
 ```toml
 # /etc/authd/policies.d/claude.toml

@@ -28,6 +28,8 @@ const DEFAULT_TIMEOUT_SECS: u64 = 120;
 struct Config {
     /// The installed pi binary whose `server` answers for the requester's UID.
     pi_binary: PathBuf,
+    /// When set, only roots on this execution host may receive or use grants.
+    local_host: Option<String>,
     #[serde(default = "default_timeout_secs")]
     approval_timeout_secs: u64,
 }
@@ -37,6 +39,7 @@ const fn default_timeout_secs() -> u64 {
 }
 
 pub struct PiSessions {
+    local_host: Option<String>,
     grants: Grants,
     /// Sessions whose programs may open every path that Config Guard protects.
     config_grants: Grants,
@@ -64,6 +67,7 @@ impl PiSessions {
         let timeout = Duration::from_secs(config.approval_timeout_secs);
         Ok(Some(Self {
             config_grants: Grants::new(state.with_file_name(CONFIG_ACCESS_STATE)),
+            local_host: config.local_host,
             grants: Grants::new(state),
             server: Box::new(move |uid| PiServer::for_user(uid, config.pi_binary.clone(), timeout)),
         }))
@@ -85,6 +89,13 @@ impl PiSessions {
         self.manage_for_server(&server, uid, root, action)
     }
 
+    fn local_root(&self, root: &str) -> bool {
+        self.local_host.as_ref().is_none_or(|host| {
+            root.split_once('/')
+                .is_some_and(|(origin, _)| origin == host)
+        })
+    }
+
     fn manage_for_server(
         &self,
         server: &PiServer,
@@ -92,6 +103,7 @@ impl PiSessions {
         root: &str,
         action: PiGrantAction,
     ) -> anyhow::Result<bool> {
+        anyhow::ensure!(self.local_root(root), "The Pi root belongs to another host");
         match action {
             PiGrantAction::List => Self::has_grant(&self.grants, server, uid, root),
             PiGrantAction::ListConfigAccess => {
@@ -167,9 +179,39 @@ impl PiSessions {
         let (uid, start_time) = pi_session::requester(pid)?;
         let server = (self.server)(uid);
         let session = server.attest(pid, start_time)?;
+        Some(self.confirm_active(&server, &session, (uid, pid, start_time), command))
+    }
+
+    pub fn confirm_headless(&self, pid: u32, command: &str) -> AuthResponse {
+        let Some((uid, start_time)) = pi_session::requester(pid) else {
+            return AuthResponse::ConfirmationUnavailable;
+        };
+        let server = (self.server)(uid);
+        match server.classify(pid, start_time) {
+            Ok(Some(session)) if self.local_host.is_some() => {
+                self.confirm_active(&server, &session, (uid, pid, start_time), command)
+            }
+            Ok(_) => AuthResponse::ConfirmationDeclined,
+            Err(error) => {
+                tracing::warn!("authsudo classification failed: {error}");
+                AuthResponse::ConfirmationUnavailable
+            }
+        }
+    }
+
+    fn confirm_active(
+        &self,
+        server: &PiServer,
+        session: &PiSession,
+        (uid, pid, start_time): (u32, u32, u64),
+        command: &str,
+    ) -> AuthResponse {
+        if !self.local_root(&session.root_ref) {
+            return AuthResponse::ConfirmationDeclined;
+        }
         let Some(generation) = session.authsudo_generation else {
             tracing::warn!("missing authsudo generation for {}", session.root_ref);
-            return Some(AuthResponse::ConfirmationUnavailable);
+            return AuthResponse::ConfirmationUnavailable;
         };
         if self
             .grants
@@ -180,12 +222,12 @@ impl PiSessions {
             })
         {
             tracing::info!("pi session {} has an authsudo grant", session.root_ref);
-            return Some(AuthResponse::Success { pid: 0 });
+            return AuthResponse::Success { pid: 0 };
         }
-        let answer = ask_for_command(&server, &session, pid, start_time, command);
-        Some(Self::response(answer, || {
-            Self::save_approval(&self.grants, &server, uid, &session, pid, start_time)
-        }))
+        let answer = ask_for_command(server, session, pid, start_time, command);
+        Self::response(answer, || {
+            Self::save_approval(&self.grants, server, uid, session, pid, start_time)
+        })
     }
 
     /// The answer to a Config Guard question about `process` (PID, start time), or `None` when

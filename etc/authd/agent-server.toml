@@ -1,0 +1,2 @@
+pi_binary = "/home/osso/.local/bin/pi-rust"
+local_host = "agent-server"

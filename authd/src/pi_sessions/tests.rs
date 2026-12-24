@@ -75,6 +75,7 @@ impl FakePi {
     fn sessions(&self, state: &Path) -> PiSessions {
         let (attest, approve) = (self.attest.clone(), self.approve.clone());
         PiSessions {
+            local_host: None,
             grants: Grants::new(state.to_path_buf()),
             config_grants: Grants::new(state.with_file_name(CONFIG_ACCESS_STATE)),
             server: Box::new(move |_| {
@@ -114,6 +115,74 @@ fn answered(choice: &str) -> &'static str {
 
 fn is_success(response: Option<AuthResponse>) -> bool {
     matches!(response, Some(AuthResponse::Success { pid: 0 }))
+}
+
+#[test]
+fn headless_immediate_policy_requires_verified_classification() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("grants.json");
+    let child = requester();
+    let check = |pi: &FakePi| {
+        let mut sessions = pi.sessions(&state);
+        sessions.local_host = Some("agent-server".into());
+        sessions.confirm_headless(child.id(), "authsudo id")
+    };
+    let mut outside = FakePi::start(None, answered(pi_session::DENY));
+    assert!(matches!(
+        check(&outside),
+        AuthResponse::ConfirmationDeclined
+    ));
+    outside.attest.push_str("-offline");
+    assert!(matches!(
+        check(&outside),
+        AuthResponse::ConfirmationUnavailable
+    ));
+    for (root, status, questions) in [
+        ("agent-server/r", "active", 1),
+        ("aso/r", "active", 0),
+        ("agent-server/r", "archived", 0),
+    ] {
+        let pi = FakePi::start(Some((root, status)), answered(pi_session::DENY));
+        assert!(matches!(
+            check(&pi),
+            AuthResponse::ConfirmationDeclined | AuthResponse::ConfirmationUnavailable
+        ));
+        assert_eq!(pi.asked(), questions);
+    }
+    assert!(!state.exists());
+    let local = FakePi::start(
+        Some(("agent-server/r", "active")),
+        answered(pi_session::ALLOW_SESSION),
+    );
+    for _ in 0..2 {
+        assert!(matches!(check(&local), AuthResponse::Success { .. }));
+    }
+    assert_eq!(local.asked(), 1);
+}
+
+#[test]
+fn remote_root_cannot_use_a_saved_grant_or_receive_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("grants.json");
+    let pi = FakePi::start(
+        Some(("aso/r1", "active")),
+        answered(pi_session::ALLOW_SESSION),
+    );
+    let child = requester();
+    let mut sessions = pi.sessions(&state);
+    assert!(is_success(sessions.confirm(child.id(), "authsudo id")));
+    sessions.local_host = Some("agent-server".into());
+    assert!(matches!(
+        sessions.confirm(child.id(), "authsudo id"),
+        Some(AuthResponse::ConfirmationDeclined)
+    ));
+    let server = (sessions.server)(1000);
+    assert!(
+        sessions
+            .manage_for_server(&server, 1000, "aso/r1", PiGrantAction::Grant(child.id(), 1))
+            .is_err()
+    );
+    assert_eq!(pi.asked(), 1);
 }
 
 #[test]

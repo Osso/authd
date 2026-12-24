@@ -4,6 +4,22 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# The headless hub has no graphical polkit agent or pkexec replacement.
+if [[ $(uname -n) == agent-server ]]; then
+    cargo build --release --locked -p authd -p authsudo --features authsudo/require-pi-classification
+    authsudo sh -ec '
+        install -Dm644 etc/authd/agent-server.toml /etc/authd/pi-sessions.toml
+        install -m755 target/release/authd /usr/bin/authd
+        install -m644 authd.service /usr/lib/systemd/system/authd.service
+        systemctl daemon-reload
+        systemctl enable authd.service
+        systemctl restart authd.service
+        systemctl is-active --quiet authd.service
+        install -m4755 -o root -g root target/release/authsudo /usr/bin/authsudo
+    '
+    exit 0
+fi
+
 cargo build --release --locked
 
 if [[ -n ${DESTDIR:-} ]]; then

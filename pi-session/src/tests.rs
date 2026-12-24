@@ -88,6 +88,71 @@ fn attestation_returns_only_active_sessions_with_a_root_ref() {
 }
 
 #[test]
+fn classify_distinguishes_verified_unknown_active_and_unavailable_outcomes() {
+    let active = PiSession {
+        root_ref: "aso/r1".into(),
+        label: "authd".into(),
+        authsudo_generation: Some(7),
+    };
+    let verified_cases = [
+        (
+            "{\"status\":\"known\",\"sessionId\":\"s\",\"rootRef\":\"aso/r1\",\"label\":\"authd\",\"state\":\"active\",\"authsudoGeneration\":7}\n",
+            Ok(Some(active)),
+        ),
+        ("{\"status\":\"unknown\"}\n", Ok(None)),
+        (
+            "{\"status\":\"known\",\"sessionId\":\"s\",\"rootRef\":\"aso/r1\",\"label\":\"x\",\"state\":\"archived\"}\n",
+            Err("pi server attests the session as \"archived\", not active".into()),
+        ),
+        (
+            "{\"status\":\"known\",\"sessionId\":\"s\",\"rootRef\":\"aso/r1\",\"label\":\"x\",\"state\":\"deleted\"}\n",
+            Err("pi server attests the session as \"deleted\", not active".into()),
+        ),
+        (
+            "{\"status\":\"known\",\"sessionId\":\"s\",\"rootRef\":\"aso/r1\",\"label\":\"x\",\"state\":\"stopped\"}\n",
+            Err("pi server attests the session as \"stopped\", not active".into()),
+        ),
+        (
+            "{\"status\":\"known\",\"sessionId\":\"s\",\"rootRef\":\"r1\",\"label\":\"x\",\"state\":\"active\"}\n",
+            Err("pi server attested a session without a valid root reference".into()),
+        ),
+        (
+            "{\"status\":\"known\",\"sessionId\":\"\",\"rootRef\":\"aso/r1\",\"label\":\"x\",\"state\":\"active\"}\n",
+            Err("pi server attested a session without a session id".into()),
+        ),
+    ];
+    for (reply, expected) in verified_cases {
+        let (socket, server) = fake_server(reply);
+        assert_eq!(trusting(&socket, 1).classify(42, 7), expected, "{reply}");
+        assert_eq!(
+            server.join().unwrap(),
+            serde_json::json!({"pid": 42, "startTime": 7})
+        );
+    }
+    for reply in ["{\"status\":\"error\"}\n", "not json\n", ""] {
+        let (socket, server) = fake_server(reply);
+        assert!(trusting(&socket, 1).classify(42, 7).is_err(), "{reply}");
+        server.join().unwrap();
+    }
+    let unreachable = trusting("@pi-session-test-nobody-listens", 1);
+    assert!(unreachable.classify(42, 7).is_err());
+    assert_eq!(unreachable.attest(42, 7), None);
+}
+
+#[test]
+fn classify_rejects_an_unverified_attestation_peer() {
+    let (socket, server) = fake_server("{\"status\":\"unknown\"}\n");
+    let real = PiServer::for_user(uid(), "/fake/pi".into(), Duration::from_secs(1));
+    let checked = PiServer {
+        attestation_socket: socket,
+        ..real
+    };
+    assert!(checked.classify(42, 7).is_err());
+    assert_eq!(checked.attest(42, 7), None);
+    drop(server);
+}
+
+#[test]
 fn an_invalid_generation_does_not_erase_process_attestation() {
     for (value, expected) in [
         ("0", Some(0)),
