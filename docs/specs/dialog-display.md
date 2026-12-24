@@ -20,7 +20,7 @@ A caller must still send `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `XDG_SESSION_I
 The check proves which compositor shows the dialog. It does not make that compositor safe from other processes of the same user:
 
 - niri lets each ordinary client create a virtual keyboard, also while a lock surface is shown. On 2026-12-23 `wtype` answered a real `session-dialog` with Enter, in a private niri of the installed version (v26.04-375-gd05d5017).
-- With `kernel.yama.ptrace_scope = 0`, a process of the user can attach to niri.
+- With `kernel.yama.ptrace_scope = 0`, a process of the user can attach to niri. `aso` has 1 since 2026-12-23.
 - A process of the user can change the niri user unit or its configuration for the next login.
 - If the session has no controller, for example after niri was killed, a process of the user can take control of the session and act as its compositor.
 - A process of the user can kill a dialog that runs as the user. The result is a refusal.
