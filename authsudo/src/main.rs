@@ -23,10 +23,6 @@ use std::process;
 #[cfg(not(coverage))]
 use std::process::Command;
 
-/// Arguments that bypass auth (harmless info commands)
-#[cfg(not(coverage))]
-const BYPASS_ARGS: &[&str] = &["--help", "-h", "--version", "-V"];
-
 /// Target user for command execution
 struct TargetUser {
     uid: u32,
@@ -41,7 +37,6 @@ struct Invocation {
     target_user: TargetUser,
     target: PathBuf,
     target_args: Vec<String>,
-    has_bypass_arg: bool,
 }
 
 impl TargetUser {
@@ -296,9 +291,6 @@ fn parse_invocation() -> Invocation {
     Invocation {
         target_user,
         target,
-        has_bypass_arg: target_args
-            .iter()
-            .any(|arg| BYPASS_ARGS.contains(&arg.as_str())),
         target_args,
     }
 }
@@ -332,13 +324,7 @@ fn enforce_policy(
     real_uid: u32,
     callers: &[CallerInfo<'_>],
 ) {
-    let decision = if invocation.has_bypass_arg {
-        PolicyDecision::AllowImmediate
-    } else {
-        engine.check_with_callers(&invocation.target, real_uid, callers)
-    };
-
-    match decision {
+    match engine.check_with_callers(&invocation.target, real_uid, callers) {
         PolicyDecision::AllowImmediate => {}
         PolicyDecision::AllowWithConfirm => {
             if !request_confirmation(&invocation.target, &invocation.target_args) {

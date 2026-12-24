@@ -400,6 +400,10 @@ def test_authsudo():
     expect("without polkit", "session", argv, "decline", False, 1)
     expect("without polkit", "session", argv, "confirm", True, 1)
     root("systemctl", "start", "polkit.service")
+    for option in ("--help", "-h", "--version", "-V"):
+        expect(f"argument {option}", "session", ["authsudo", "/usr/bin/id", option], "decline", False, 1)
+        no_policy = ["authsudo", "/usr/bin/sh", "-c", "id -u", option]
+        expect(f"argument {option}, no policy", "session", no_policy, "confirm", False, 0)
 
 
 ROGUE = """
